@@ -1,0 +1,27 @@
+{
+  "git_commit": "85fd636",
+  "git_tag": "v0.6.2-code-frozen",
+  "source_tree_clean": true,
+  "locked_files_clean": true,
+  "partition": "test",
+  "seeds": [
+    300,
+    301,
+    302,
+    303,
+    304,
+    305,
+    306,
+    307,
+    308,
+    309,
+    310,
+    311,
+    312,
+    313,
+    314
+  ],
+  "duration_s": 30.0,
+  "diag_stationary_rows": 10,
+  "diag_switching_cost_rows": 84
+}

@@ -1,0 +1,91 @@
+{
+  "schema_version": "week6_hardened_v2",
+  "git_commit": "85fd636",
+  "git_tag": "v0.6.2-code-frozen",
+  "git_tag_annotated": true,
+  "v0_5_week5_locked_ancestor": true,
+  "locked_files_clean": true,
+  "source_tree_clean": true,
+  "qtable_sha256": "d7fec7d701dbeb6d8aace741c25881b4543fed02e7d15c180217e26906b6045d",
+  "python_version": "3.11.9",
+  "numpy_version": "2.4.6",
+  "scipy_version": "1.17.1",
+  "partition": "test",
+  "controllers": [
+    "Always-On",
+    "Always-On (+Prop. Assoc)",
+    "Random-Sleep",
+    "Blockage-Blind (half-cap)",
+    "Blockage-Blind (full-cap)",
+    "Blockage-Blind (full-cap, +Prop. Assoc)",
+    "Greedy-EE",
+    "Greedy-EE (+Prop. Assoc + Guards)",
+    "Proposed-Hyst",
+    "Proposed-QL"
+  ],
+  "seeds": [
+    300,
+    301,
+    302,
+    303,
+    304,
+    305,
+    306,
+    307,
+    308,
+    309,
+    310,
+    311,
+    312,
+    313,
+    314
+  ],
+  "duration_s": 30.0,
+  "sweeps": {
+    "lighting": {
+      "raw_rows": 450,
+      "summary_rows": 30,
+      "nan_count": 0,
+      "max_proposed_sub_timer_flips": 0,
+      "max_outage_cause_err": 1e-08,
+      "qtable_invariant": true,
+      "wall_clock_s": 353.306
+    },
+    "blockage": {
+      "raw_rows": 750,
+      "summary_rows": 50,
+      "nan_count": 0,
+      "max_proposed_sub_timer_flips": 0,
+      "max_outage_cause_err": 1e-08,
+      "qtable_invariant": true,
+      "wall_clock_s": 473.581
+    },
+    "mobility_orient": {
+      "raw_rows": 1200,
+      "summary_rows": 80,
+      "nan_count": 0,
+      "max_proposed_sub_timer_flips": 0,
+      "max_outage_cause_err": 1e-08,
+      "qtable_invariant": true,
+      "wall_clock_s": 854.303
+    },
+    "mobility_mode": {
+      "raw_rows": 450,
+      "summary_rows": 30,
+      "nan_count": 0,
+      "max_proposed_sub_timer_flips": 0,
+      "max_outage_cause_err": 1e-08,
+      "qtable_invariant": true,
+      "wall_clock_s": 203.155
+    },
+    "density": {
+      "raw_rows": 1800,
+      "summary_rows": 120,
+      "nan_count": 0,
+      "max_proposed_sub_timer_flips": 0,
+      "max_outage_cause_err": 1e-08,
+      "qtable_invariant": true,
+      "wall_clock_s": 1010.781
+    }
+  }
+}
