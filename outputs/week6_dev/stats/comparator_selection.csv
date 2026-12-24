@@ -1,0 +1,6 @@
+comparator,n_unique_points,mean_rel_ee_gain_pct,median_rel_ee_gain_pct,min_rel_ee_gain_pct,max_rel_ee_gain_pct,mean_abs_ee_diff_mb_per_j,hyst_higher_ee_points
+"Blockage-Blind (full-cap, +Prop. Assoc)",27,-14.416590,-14.250304,-27.768300,-4.330043,-2.009237,0
+Blockage-Blind (full-cap),27,-8.163980,-7.277250,-29.299254,1.293331,-1.104610,2
+Greedy-EE,27,-5.897650,-5.634700,-27.335272,5.591722,-0.829820,7
+Greedy-EE (+Prop. Assoc + Guards),27,4.690345,4.719364,1.050151,7.986026,0.481099,27
+Always-On (+Prop. Assoc),27,32.192663,31.049384,2.575887,113.773282,2.783786,27

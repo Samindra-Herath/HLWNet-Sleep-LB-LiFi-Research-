@@ -1,0 +1,26 @@
+{
+  "git_commit": "49c229d",
+  "git_tag": "v0.6-week6-results",
+  "source_tree_clean": false,
+  "locked_files_clean": true,
+  "partition": "dev",
+  "seeds": [
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    211,
+    212,
+    213,
+    214
+  ],
+  "duration_s": 30.0,
+  "diag_switching_cost_rows": 70
+}

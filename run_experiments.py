@@ -1,17 +1,23 @@
 """
 run_experiments.py
-Week 6 Monte Carlo Multi-Seed Experiment Runner for the locked hlwnet_sleep_lb
+Week 6 Hardened Monte Carlo Multi-Seed Experiment Runner for the hlwnet_sleep_lb
 Hybrid LiFi/Wi-Fi simulator (16 LiFi APs, FR=4 + 1 Wi-Fi AP, dt=10 ms, T_ctrl=200 ms).
 
 Features:
-  - 5 core parameter sweeps spanning 31 operating points across all 6 controllers
-  - Common Random Numbers (CRN) per (setting_label, seed) across all 6 controllers
-  - Strict unseen seed partition guard (disjoint from {7}, 10..14, and 100..189)
+  - 5 self-contained sweeps spanning 31 operating-point slots (27 unique physical
+    operating points; cross-sweep duplicates cached bit-exact during --sweep all)
+  - Exact 9-controller hardened roster (vanilla, fair, deconfounded, and proposed)
+  - Common Random Numbers (CRN) per (operating_point, seed) across all 9 controllers
+  - Mutually exclusive 6-cause outage accounting with < 1e-9 sum conservation
+  - Strict seed partition table:
+      * Forbidden: {7}, 10..14, 100..189 (always rejected)
+      * dev:       200..289 (Week 6 development sweeps & diagnostics)
+      * smoke:     290..299 (fast smoke checks / pytest)
+      * test:      300..499 (requires clean source tree + annotated freeze tag on HEAD)
+  - Source-only clean-tree guard (excludes generated outputs/ run directories so
+    --resume and Phase 4 diagnostics pass while verifying code & outputs/qtable_week4.npy)
   - Parallel ProcessPoolExecutor execution with crash-safe main-process CSV checkpointing
-  - Partial- and full-job --resume support without duplicate rows
-  - Student-t 95% confidence interval aggregation (zero-variance safe, no NaNs)
-  - Post-sweep integrity assertions (0 NaN/Inf, sub_timer_flips == 0, Q-table invariance)
-  - Reproducible JSON run manifest (week6_run_manifest.json)
+  - Student-t 95% CI aggregation (zero-variance safe) + JSON run manifest
 """
 
 from __future__ import annotations
@@ -62,14 +68,21 @@ from algorithms import (
 
 CONTROLLERS: list[str] = [
     "Always-On",
+    "Always-On (+Prop. Assoc)",
     "Random-Sleep",
-    "Blockage-Blind",
+    "Blockage-Blind (half-cap)",
+    "Blockage-Blind (full-cap)",
+    "Blockage-Blind (full-cap, +Prop. Assoc)",
     "Greedy-EE",
+    "Greedy-EE (+Prop. Assoc + Guards)",
     "Proposed-Hyst",
     "Proposed-QL",
 ]
 
 PROPOSED_CONTROLLERS: frozenset[str] = frozenset({"Proposed-Hyst", "Proposed-QL"})
+GUARDED_CONTROLLERS: frozenset[str] = frozenset(
+    {"Greedy-EE (+Prop. Assoc + Guards)", "Proposed-Hyst", "Proposed-QL"}
+)
 
 SWEEP_NAMES: list[str] = [
     "lighting",
@@ -79,21 +92,32 @@ SWEEP_NAMES: list[str] = [
     "density",
 ]
 
-LOCKED_FILES: list[str] = [
+# Strictly untouched physics, power, metrics, frozen Q-table, and Week 5 test files
+LOCKED_PHYSICS_FILES: list[str] = [
     "config.py",
     "channel.py",
     "mobility.py",
     "impairments.py",
     "power_model.py",
-    "algorithms.py",
     "metrics.py",
     "outputs/qtable_week4.npy",
     "tests/test_week5_validation.py",
 ]
 
+# Generated output run directories excluded from source-only clean-tree check
+EXCLUDED_OUTPUT_PREFIXES: tuple[str, ...] = (
+    "outputs/week6_final/",
+    "outputs/week6_dev/",
+    "outputs/week6_smoke/",
+    "outputs/golden/",
+)
+
 FORBIDDEN_SEEDS: frozenset[int] = frozenset(
     {7} | set(range(10, 15)) | set(range(100, 190))
 )
+DEV_SEED_RANGE = range(200, 290)
+SMOKE_SEED_RANGE = range(290, 300)
+TEST_SEED_RANGE = range(300, 500)
 
 GROUP_COLS: list[str] = [
     "sweep",
@@ -107,12 +131,22 @@ GROUP_COLS: list[str] = [
     "controller",
 ]
 
+OUTAGE_CAUSE_COLS: list[str] = [
+    "outage_hho_pct",
+    "outage_vho_pct",
+    "outage_wakeup_pct",
+    "outage_lifi_link_loss_pct",
+    "outage_wifi_cap_pct",
+    "outage_lifi_cap_pct",
+]
+
 NUMERIC_METRICS: list[str] = [
     "ee_mbits_per_j",
     "avg_throughput_mbps",
     "p5_throughput_mbps",
     "jfi",
     "outage_pct",
+    *OUTAGE_CAUSE_COLS,
     "flips_per_min",
     "sub_timer_flips",
     "ho_per_s",
@@ -149,6 +183,7 @@ NOMINAL_SPEED_MPS = 0.5 * (NOMINAL_V_MIN + NOMINAL_V_MAX)  # 1.5 m/s
 @dataclass(frozen=True)
 class OperatingPoint:
     """Immutable specification of a single Week 6 sweep operating point."""
+
     sweep: str
     setting_label: str
     lighting_mode: str
@@ -163,23 +198,176 @@ class OperatingPoint:
     v_min: float = NOMINAL_V_MIN
     v_max: float = NOMINAL_V_MAX
 
+    def physical_key(self) -> tuple[object, ...]:
+        """Canonical physical configuration key (invariant to sweep/setting_label)."""
+        return (
+            self.lighting_mode,
+            self.blockage_level,
+            self.orientation_mode,
+            self.mobility_mode,
+            round(float(self.speed_mps), 6),
+            int(self.n_ues),
+            round(float(self.lambda_scale), 6),
+            round(float(self.dur_scale), 6),
+            bool(self.enable_tilt),
+            round(float(self.v_min), 6),
+            round(float(self.v_max), 6),
+        )
+
 
 # =============================================================================
-# SEED VALIDATION & STATISTICAL HELPERS
+# MUTUALLY EXCLUSIVE 6-CAUSE OUTAGE TRACKER (RUNNER-LEVEL; metrics.py UNTOUCHED)
 # =============================================================================
 
-def generate_default_seeds(n_seeds: int) -> list[int]:
-    """Generate the unseen Week 6 seed list [200, 201, ..., 200 + n_seeds - 1]."""
+class OutageCauseTracker:
+    """
+    Mutually exclusive 6-cause outage classifier with strict priority order:
+      1. outage_hho_pct            : ue_hho_rem_s[u] > 1e-12 (200 ms HHO blackout)
+      2. outage_vho_pct            : ue_vho_rem_s[u] > 1e-12 (500 ms VHO blackout)
+      3. outage_wakeup_pct         : assoc[u] >= 0 and ap_wakeup_rem_s[assoc[u]] > 1e-12
+      4. outage_lifi_link_loss_pct : assoc[u] >= 0 and (sinr < thresh or tier < REDUCED_CAP)
+      5. outage_wifi_cap_pct       : assoc[u] == -1 (Wi-Fi airtime shortfall < min_rate)
+      6. outage_lifi_cap_pct       : remaining outage UE-ticks (valid LiFi TDMA / reduced-cap shortfall)
+
+    Every UE-tick with delivered_rate < min_rate_mbps is assigned to exactly one bucket,
+    guaranteeing sum(causes) == outage_pct within < 1e-9.
+    """
+
+    def __init__(
+        self,
+        n_users: int,
+        dt: float = 0.01,
+        sinr_threshold_db: float = 20.0,
+        min_rate_mbps: float | None = None,
+    ):
+        self.n_users = int(n_users)
+        self.dt = float(dt)
+        self.sinr_threshold_db = float(sinr_threshold_db)
+        self.min_rate_mbps = (
+            config.MIN_USER_RATE_MBPS if min_rate_mbps is None else float(min_rate_mbps)
+        )
+        self.ue_hho_rem_s = np.zeros(self.n_users, dtype=np.float64)
+        self.ue_vho_rem_s = np.zeros(self.n_users, dtype=np.float64)
+
+        self.total_ue_ticks = 0
+        self.hho_ticks = 0
+        self.vho_ticks = 0
+        self.wakeup_ticks = 0
+        self.lifi_link_loss_ticks = 0
+        self.wifi_cap_ticks = 0
+        self.lifi_cap_ticks = 0
+        self.unassigned_outage_ticks = 0
+
+    def record_handovers(
+        self,
+        prev_assoc: np.ndarray,
+        new_assoc: np.ndarray,
+        ho_tracker: HandoverDelayTracker | None = None,
+    ) -> None:
+        """Mirror HandoverDelayTracker.apply_ue_handovers separately for HHO and VHO."""
+        for u in range(self.n_users):
+            old_ap = int(prev_assoc[u])
+            new_ap = int(new_assoc[u])
+            if old_ap == new_ap or old_ap == -2 or new_ap == -2:
+                continue
+            if old_ap >= 0 and new_ap >= 0:
+                self.ue_hho_rem_s[u] = max(self.ue_hho_rem_s[u], config.HHO_DELAY_S)
+            elif (old_ap >= 0 and new_ap == -1) or (old_ap == -1 and new_ap >= 0):
+                vho_d = (
+                    float(ho_tracker.ue_ho_remaining_s[u])
+                    if ho_tracker is not None
+                    else config.VHO_DELAY_MEAN_S
+                )
+                self.ue_vho_rem_s[u] = max(self.ue_vho_rem_s[u], vho_d)
+
+    def update(
+        self,
+        delivered_rates_mbps: np.ndarray,
+        ue_associations: np.ndarray,
+        ap_states: np.ndarray,
+        actual_lifi_sinr_db: np.ndarray,
+        ap_wakeup_remaining_s: np.ndarray,
+    ) -> None:
+        """Classify every outage UE-tick on the current physics tick into one cause."""
+        self.total_ue_ticks += self.n_users
+        for u in range(self.n_users):
+            if float(delivered_rates_mbps[u]) >= self.min_rate_mbps:
+                continue
+
+            ap = int(ue_associations[u])
+            if self.ue_hho_rem_s[u] > 1e-12:
+                self.hho_ticks += 1
+            elif self.ue_vho_rem_s[u] > 1e-12:
+                self.vho_ticks += 1
+            elif ap >= 0 and float(ap_wakeup_remaining_s[ap]) > 1e-12:
+                self.wakeup_ticks += 1
+            elif ap >= 0 and (
+                float(actual_lifi_sinr_db[ap, u]) < self.sinr_threshold_db
+                or int(ap_states[ap]) < int(SleepTier.REDUCED_CAP)
+            ):
+                self.lifi_link_loss_ticks += 1
+            elif ap == -1:
+                self.wifi_cap_ticks += 1
+            else:
+                self.lifi_cap_ticks += 1
+                if ap < 0:
+                    self.unassigned_outage_ticks += 1
+
+    def advance_timers(self) -> None:
+        """Decrement HHO and VHO timers alongside HandoverDelayTracker.advance_timers."""
+        self.ue_hho_rem_s = np.maximum(0.0, self.ue_hho_rem_s - self.dt)
+        self.ue_vho_rem_s = np.maximum(0.0, self.ue_vho_rem_s - self.dt)
+
+    def summary_pct(self) -> dict[str, float]:
+        """Return mutually exclusive outage cause percentages summing to outage_pct."""
+        denom = float(max(self.total_ue_ticks, 1))
+        scale = 100.0 / denom
+        return {
+            "outage_hho_pct": self.hho_ticks * scale,
+            "outage_vho_pct": self.vho_ticks * scale,
+            "outage_wakeup_pct": self.wakeup_ticks * scale,
+            "outage_lifi_link_loss_pct": self.lifi_link_loss_ticks * scale,
+            "outage_wifi_cap_pct": self.wifi_cap_ticks * scale,
+            "outage_lifi_cap_pct": self.lifi_cap_ticks * scale,
+        }
+
+
+# =============================================================================
+# SEED PARTITIONING, FREEZE GUARD & STATISTICAL HELPERS
+# =============================================================================
+
+def infer_partition(seed_start: int) -> str:
+    """Infer seed partition from seed_start when --partition is omitted."""
+    if seed_start >= 300:
+        return "test"
+    if 290 <= seed_start <= 299:
+        return "smoke"
+    return "dev"
+
+
+def generate_seeds(n_seeds: int, seed_start: int = 200, partition: str | None = None) -> list[int]:
+    """Generate and validate a contiguous seed list starting at seed_start."""
     if n_seeds < 1:
         raise ValueError(f"--seeds must be >= 1, got {n_seeds}")
-    seeds = [200 + i for i in range(n_seeds)]
-    return validate_seeds(seeds)
+    seeds = [int(seed_start) + i for i in range(n_seeds)]
+    return validate_seeds(seeds, partition=partition)
 
 
-def validate_seeds(seeds: Sequence[int]) -> list[int]:
+def generate_default_seeds(n_seeds: int) -> list[int]:
+    """Backward-compatible helper generating [200, ..., 200 + n_seeds - 1]."""
+    return generate_seeds(n_seeds=n_seeds, seed_start=200, partition="dev")
+
+
+def validate_seeds(
+    seeds: Sequence[int],
+    partition: str | None = None,
+) -> list[int]:
     """
-    Validate that seeds are non-empty, unique, and strictly disjoint from
-    forbidden Week 3-5 sets ({7}, range(10, 15), range(100, 190)).
+    Validate that seeds are non-empty, unique, disjoint from forbidden Week 3-5
+    sets ({7}, 10..14, 100..189), and consistent with the requested partition:
+      - 'dev'   : 200..289
+      - 'smoke' : 290..299
+      - 'test'  : 300..499
     """
     seed_list = [int(s) for s in seeds]
     if not seed_list:
@@ -192,7 +380,162 @@ def validate_seeds(seeds: Sequence[int]) -> list[int]:
             f"Seed partition violation: seeds {overlap} overlap forbidden Week 3-5 "
             "partitions ({7}, 10..14, 100..189)."
         )
+
+    if partition is not None:
+        if partition not in {"dev", "smoke", "test"}:
+            raise ValueError(f"Unknown partition '{partition}'. Expected dev/smoke/test.")
+        if partition == "dev":
+            bad = [s for s in seed_list if s not in DEV_SEED_RANGE]
+            if bad:
+                raise ValueError(
+                    f"Partition 'dev' requires seeds in 200..289, got invalid seeds: {bad}"
+                )
+        elif partition == "smoke":
+            bad = [s for s in seed_list if s not in SMOKE_SEED_RANGE]
+            if bad:
+                raise ValueError(
+                    f"Partition 'smoke' requires seeds in 290..299, got invalid seeds: {bad}"
+                )
+        elif partition == "test":
+            bad = [s for s in seed_list if s not in TEST_SEED_RANGE]
+            if bad:
+                raise ValueError(
+                    f"Partition 'test' requires seeds in 300..499, got invalid seeds: {bad}"
+                )
     return seed_list
+
+
+def _normalize_git_status_path(line: str) -> str:
+    """Extract normalized forward-slash path from a `git status --porcelain` line."""
+    # Porcelain v1 format: XY <path> (or XY <orig> -> <new>)
+    raw = line[3:].strip()
+    if " -> " in raw:
+        raw = raw.split(" -> ", 1)[1].strip()
+    if raw.startswith('"') and raw.endswith('"'):
+        raw = raw[1:-1]
+    return raw.replace("\\", "/")
+
+
+def check_source_tree_and_freeze_tag(
+    repo_dir: Path = ROOT_DIR,
+    require_freeze: bool = False,
+) -> dict[str, object]:
+    """
+    Inspect Git state for source-only cleanliness and annotated freeze tag on HEAD.
+    Excludes generated output run directories (outputs/week6_final/, outputs/week6_dev/,
+    outputs/week6_smoke/, outputs/golden/) so --resume and Phase 4 diagnostics pass,
+    while explicitly checking outputs/qtable_week4.npy and all tracked/untracked source files.
+    """
+    info: dict[str, object] = {
+        "git_commit": "unknown",
+        "git_tag": "",
+        "git_tag_annotated": False,
+        "v0_5_week5_locked_ancestor": False,
+        "locked_files_clean": False,
+        "source_tree_clean": False,
+        "dirty_source_paths": [],
+    }
+    try:
+        sha_proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if sha_proc.returncode == 0:
+            info["git_commit"] = sha_proc.stdout.strip()
+
+        anc_proc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", "v0.5-week5-locked", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        info["v0_5_week5_locked_ancestor"] = anc_proc.returncode == 0
+
+        diff_locked = subprocess.run(
+            ["git", "diff", "--quiet", "HEAD", "--", *LOCKED_PHYSICS_FILES],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        info["locked_files_clean"] = diff_locked.returncode == 0
+
+        tag_proc = subprocess.run(
+            ["git", "describe", "--tags", "--exact-match", "HEAD"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tag_proc.returncode == 0:
+            tag_name = tag_proc.stdout.strip()
+            info["git_tag"] = tag_name
+            type_proc = subprocess.run(
+                ["git", "cat-file", "-t", tag_name],
+                cwd=str(repo_dir),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            info["git_tag_annotated"] = (
+                type_proc.returncode == 0 and type_proc.stdout.strip() == "tag"
+            )
+
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=str(repo_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        dirty_paths: list[str] = []
+        if status_proc.returncode == 0:
+            for line in status_proc.stdout.splitlines():
+                if not line.strip():
+                    continue
+                p = _normalize_git_status_path(line)
+                # Exclude generated run folders, NEVER exclude outputs/qtable_week4.npy
+                if p != config.QL_QTABLE_PATH and any(
+                    p.startswith(pref) or (p + "/") == pref
+                    for pref in EXCLUDED_OUTPUT_PREFIXES
+                ):
+                    continue
+                dirty_paths.append(p)
+        else:
+            dirty_paths.append("<git status failed>")
+
+        info["dirty_source_paths"] = dirty_paths
+        info["source_tree_clean"] = (
+            len(dirty_paths) == 0 and bool(info["locked_files_clean"])
+        )
+    except OSError:
+        info["dirty_source_paths"] = ["<git unavailable>"]
+
+    if require_freeze:
+        errors: list[str] = []
+        if not info["locked_files_clean"]:
+            errors.append("One or more locked physics/test/Q-table files are modified.")
+        if not info["source_tree_clean"]:
+            errors.append(
+                f"Source tree is dirty outside generated outputs/ folders: {info['dirty_source_paths']}"
+            )
+        if not info["git_tag"] or not info["git_tag_annotated"]:
+            errors.append(
+                f"HEAD ({info['git_commit']}) must carry an annotated freeze tag "
+                f"(e.g., v0.6.1-code-frozen); found tag='{info['git_tag']}', "
+                f"annotated={info['git_tag_annotated']}."
+            )
+        if errors:
+            raise RuntimeError(
+                "TEST PARTITION FREEZE GATE BLOCKED EXECUTION (seeds >= 300):\n  - "
+                + "\n  - ".join(errors)
+            )
+
+    return info
 
 
 def mean_std_ci95(values: np.ndarray) -> tuple[float, float, float, float, float]:
@@ -211,11 +554,11 @@ def mean_std_ci95(values: np.ndarray) -> tuple[float, float, float, float, float
 
 
 # =============================================================================
-# EXPERIMENT MATRIX (5 SUB-SWEEPS, 31 OPERATING POINTS)
+# EXPERIMENT MATRIX (5 SUB-SWEEPS, 31 SLOTS / 27 UNIQUE OPERATING POINTS)
 # =============================================================================
 
 def build_sweep_matrix() -> dict[str, list[OperatingPoint]]:
-    """Build the exact 5-sweep, 31-operating-point Week 6 experiment matrix."""
+    """Build the exact 5-sweep, 31-slot (27-unique-point) Week 6 experiment matrix."""
     lighting_pts = [
         OperatingPoint(
             sweep="lighting",
@@ -335,15 +678,49 @@ def _make_controller(
     seed: int,
     qtable_path: str,
 ) -> BaseSleepLBController:
-    """Instantiate one of the 6 locked controllers in exact Week 4/5 eval mode."""
+    """Instantiate one of the 9 Week 6 hardened controllers."""
     if name == "Always-On":
         return AlwaysOnBaseline(n_lifi_aps=n_lifi_aps)
+    if name == "Always-On (+Prop. Assoc)":
+        return AlwaysOnBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc=True,
+            name="Always-On (+Prop. Assoc)",
+        )
     if name == "Random-Sleep":
         return RandomSleepBaseline(n_lifi_aps=n_lifi_aps, seed=seed + 3000)
-    if name == "Blockage-Blind":
-        return BlockageBlindTrafficBaseline(n_lifi_aps=n_lifi_aps)
+    if name == "Blockage-Blind (half-cap)":
+        return BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=True,
+            name="Blockage-Blind (half-cap)",
+        )
+    if name == "Blockage-Blind (full-cap)":
+        return BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=False,
+            use_proposed_assoc=False,
+            name="Blockage-Blind (full-cap)",
+        )
+    if name == "Blockage-Blind (full-cap, +Prop. Assoc)":
+        return BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=False,
+            use_proposed_assoc=True,
+            name="Blockage-Blind (full-cap, +Prop. Assoc)",
+        )
     if name == "Greedy-EE":
-        return GreedyEEBaseline(n_lifi_aps=n_lifi_aps)
+        return GreedyEEBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc_and_guards=False,
+            name="Greedy-EE",
+        )
+    if name == "Greedy-EE (+Prop. Assoc + Guards)":
+        return GreedyEEBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc_and_guards=True,
+            name="Greedy-EE (+Prop. Assoc + Guards)",
+        )
     if name == "Proposed-Hyst":
         return HysteresisSleepLBController(n_lifi_aps=n_lifi_aps)
     if name == "Proposed-QL":
@@ -364,11 +741,12 @@ def run_week6_episode(
     duration_s: float,
     seed: int,
     control_interval_s: float | None = None,
+    trans_energy_scale: float = 1.0,
 ) -> dict[str, float | int | str]:
     """
-    Execute one end-to-end HLWNet episode matching verify_week3_baselines.run_episode
-    with runtime overrides for blockage, orientation, speed, and density.
-    Uses strictly O(U) streaming accumulators (zero 10 ms history tensors).
+    Execute one end-to-end HLWNet episode with runtime overrides for blockage,
+    orientation, speed, density, and optional transition-energy scaling.
+    Tracks streaming metrics + mutually exclusive 6-cause outage accounting.
     """
     t0 = time.perf_counter()
     cfg = _make_runtime_cfg(point)
@@ -385,7 +763,7 @@ def run_week6_episode(
     )
     ctrl_every = max(1, int(round(t_ctrl / dt)))
 
-    # Common Random Numbers (CRN): identical seeds per (point, seed) across all 6 controllers
+    # Common Random Numbers (CRN): identical seeds per (point, seed) across controllers
     mob = MobilityModel(
         num_users=n_ues,
         cfg=cfg,
@@ -394,6 +772,9 @@ def run_week6_episode(
         v_max=point.v_max,
         seed=seed,
     )
+    stationary_mode = (point.v_min == 0.0 and point.v_max == 0.0)
+    pos_init = mob.pos.copy()
+
     imp = ImpairmentModel(
         num_users=n_ues,
         cfg=cfg,
@@ -403,11 +784,20 @@ def run_week6_episode(
         seed=seed + 1000,
     )
     pm = PowerModel(n_lifi_aps=n_aps, dt=dt)
+    if trans_energy_scale != 1.0:
+        pm.trans_energy_mat = pm.trans_energy_mat * float(trans_energy_scale)
+
     ho = HandoverDelayTracker(
         n_users=n_ues,
         n_lifi_aps=n_aps,
         dt=dt,
         rng=np.random.default_rng(seed + 2000),
+    )
+    outage_causes = OutageCauseTracker(
+        n_users=n_ues,
+        dt=dt,
+        sinr_threshold_db=cfg.optical.outage_snr_db,
+        min_rate_mbps=config.MIN_USER_RATE_MBPS,
     )
     metrics = StreamingMetrics(n_users=n_ues, n_lifi_aps=n_aps, dt=dt)
 
@@ -418,8 +808,14 @@ def run_week6_episode(
     max_checks = 0
 
     for t in range(steps):
-        # 1. Advance 10 ms physics state
-        pos = mob.step()
+        # 1. Advance 10 ms physics state (with stationary 0 m/s finite fallback)
+        if stationary_mode:
+            pos = mob.step()
+            if (not np.all(np.isfinite(pos))) or (not np.allclose(pos, pos_init, atol=0.0)):
+                pos = pos_init.copy()
+                mob.pos = pos_init.copy()
+        else:
+            pos = mob.step()
         ue_norm, b_mask = imp.step(mob.is_paused, mob.heading)
 
         # 2. Compute optical LoS gain and single-user Wi-Fi baseline rate
@@ -431,6 +827,8 @@ def run_week6_episode(
         n_hho, n_vho, n_wifi_cap = 0, 0, 0
 
         # 3. Coarser-timescale AP-sleep & load-balancing control step
+        # Note: all sleep controllers receive idealized potential optical channel
+        # quality (active_ap_mask=None), even for APs currently in DOZE.
         if t == 0 or (t % ctrl_every == 0):
             pot_lifi = compute_lifi_metrics(
                 H_los, cfg, blockage_mask=b_mask, active_ap_mask=None
@@ -461,6 +859,7 @@ def run_week6_episode(
             else:
                 ho.apply_ap_transitions(prev_ap_states, ap_states)
                 n_hho, n_vho = ho.apply_ue_handovers(prev_assoc, assoc)
+                outage_causes.record_handovers(prev_assoc, assoc, ho_tracker=ho)
 
         # 4. Actual physical rates with sleeping APs turned off (zero interference)
         serving_mask = (ap_states >= SleepTier.REDUCED_CAP).astype(float)
@@ -485,7 +884,14 @@ def run_week6_episode(
         interrupted = ho.get_interrupted_mask(assoc)
         delivered_rates_mbps = np.where(interrupted, 0.0, nominal_rates_mbps)
 
-        # 6. Compute decoupled system power and update streaming counters
+        # 6. Classify outage causes, compute decoupled system power, update counters
+        outage_causes.update(
+            delivered_rates_mbps=delivered_rates_mbps,
+            ue_associations=assoc,
+            ap_states=ap_states,
+            actual_lifi_sinr_db=actual_lifi["sinr_db"],
+            ap_wakeup_remaining_s=ho.ap_wakeup_remaining_s,
+        )
         p_step = pm.compute_step_power(
             ap_states=ap_states,
             prev_ap_states=prev_ap_states,
@@ -502,10 +908,21 @@ def run_week6_episode(
             wifi_cap_enforced=n_wifi_cap,
         )
         ho.advance_timers()
+        outage_causes.advance_timers()
 
     wall_clock_s = time.perf_counter() - t0
     summary = metrics.summary()
     sim_time_s = float(summary["sim_duration_s"])
+    outage_pct = 100.0 * float(summary["outage_probability"])
+    cause_pcts = outage_causes.summary_pct()
+
+    # Assert exact outage-cause sum conservation (< 1e-9) on every episode
+    cause_sum = sum(cause_pcts.values())
+    if abs(cause_sum - outage_pct) >= 1e-9:
+        raise AssertionError(
+            f"Outage cause conservation violated in ({point.sweep}, {point.setting_label}, "
+            f"{controller.name}, seed={seed}): sum={cause_sum:.12f} vs outage_pct={outage_pct:.12f}"
+        )
 
     p_total_avg_w = float(summary["total_energy_j"]) / sim_time_s
     p_illum_avg_w = float(summary["illum_energy_j"]) / sim_time_s
@@ -532,7 +949,8 @@ def run_week6_episode(
         "avg_throughput_mbps": float(summary["avg_user_throughput_mbps"]),
         "p5_throughput_mbps": float(summary["p5_user_throughput_mbps"]),
         "jfi": float(summary["jains_fairness_index"]),
-        "outage_pct": 100.0 * float(summary["outage_probability"]),
+        "outage_pct": outage_pct,
+        **cause_pcts,
         "flips_per_min": float(summary["sleep_flip_rate_per_min"]),
         "sub_timer_flips": sub_timer_flips,
         "ho_per_s": float(summary["handover_rate_per_s"]),
@@ -591,7 +1009,7 @@ def _run_job_worker(
                     f"In-memory Q-table mutated during ({point.sweep}, {point.setting_label}, seed={seed})!"
                 )
 
-        if ctrl_name in PROPOSED_CONTROLLERS and int(row["sub_timer_flips"]) != 0:
+        if ctrl_name in GUARDED_CONTROLLERS and int(row["sub_timer_flips"]) != 0:
             raise AssertionError(
                 f"Dwell-timer invariant violated: {ctrl_name} had "
                 f"sub_timer_flips={row['sub_timer_flips']} in "
@@ -618,8 +1036,10 @@ def _format_raw_row(row: dict[str, float | int | str]) -> dict[str, object]:
             out[col] = str(val)
         elif col in int_cols:
             out[col] = int(val)
+        elif col in ("speed_mps", "duration_s"):
+            out[col] = f"{float(val):.8g}"
         else:
-            out[col] = f"{float(val):.8g}" if col in ("speed_mps", "duration_s") else f"{float(val):.6f}"
+            out[col] = f"{float(val):.8f}"
     return out
 
 
@@ -735,40 +1155,6 @@ def _count_nonfinite_rows(
     return nan_cnt, inf_cnt
 
 
-def _git_metadata() -> tuple[str, bool, bool]:
-    """Return (git_short_sha, v0_5_week5_locked_ancestor, locked_files_clean)."""
-    try:
-        sha_proc = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=str(ROOT_DIR),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        git_commit = sha_proc.stdout.strip() if sha_proc.returncode == 0 else "unknown"
-
-        anc_proc = subprocess.run(
-            ["git", "merge-base", "--is-ancestor", "v0.5-week5-locked", "HEAD"],
-            cwd=str(ROOT_DIR),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        is_ancestor = anc_proc.returncode == 0
-
-        diff_proc = subprocess.run(
-            ["git", "diff", "--quiet", "--", *LOCKED_FILES],
-            cwd=str(ROOT_DIR),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        locked_clean = diff_proc.returncode == 0
-        return git_commit, is_ancestor, locked_clean
-    except OSError:
-        return "unknown", False, False
-
-
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -781,7 +1167,9 @@ def _update_manifest(
     out_dir: Path,
     qtable_path: Path,
     seeds: list[int],
+    partition: str,
     duration_s: float,
+    git_info: dict[str, object],
     sweep_updates: dict[str, dict[str, object]],
 ) -> dict[str, object]:
     """Write or update {out_dir}/week6_run_manifest.json."""
@@ -796,16 +1184,21 @@ def _update_manifest(
             existing_sweeps = {}
 
     existing_sweeps.update(sweep_updates)
-    git_commit, is_ancestor, locked_clean = _git_metadata()
 
     manifest: dict[str, object] = {
-        "git_commit": git_commit,
-        "v0_5_week5_locked_ancestor": is_ancestor,
-        "locked_files_clean": locked_clean,
+        "schema_version": "week6_hardened_v2",
+        "git_commit": git_info["git_commit"],
+        "git_tag": git_info["git_tag"],
+        "git_tag_annotated": git_info["git_tag_annotated"],
+        "v0_5_week5_locked_ancestor": git_info["v0_5_week5_locked_ancestor"],
+        "locked_files_clean": git_info["locked_files_clean"],
+        "source_tree_clean": git_info["source_tree_clean"],
         "qtable_sha256": _sha256_file(qtable_path),
         "python_version": platform.python_version(),
         "numpy_version": np.__version__,
         "scipy_version": scipy.__version__,
+        "partition": partition,
+        "controllers": list(CONTROLLERS),
         "seeds": list(seeds),
         "duration_s": float(duration_s),
         "sweeps": existing_sweeps,
@@ -816,8 +1209,31 @@ def _update_manifest(
 
 
 # =============================================================================
-# SWEEP ORCHESTRATION
+# SWEEP ORCHESTRATION (WITH BIT-EXACT CROSS-SWEEP PHYSICAL CACHE)
 # =============================================================================
+
+def _row_physical_key(row: dict[str, float | int | str]) -> tuple[object, ...]:
+    """Canonical physical tuple from a parsed raw CSV row (matches OperatingPoint)."""
+    return (
+        str(row["lighting_mode"]),
+        str(row["blockage_level"]),
+        str(row["orientation_mode"]),
+        str(row["mobility_mode"]),
+        round(float(row["speed_mps"]), 6),
+        int(row["n_ues"]),
+    )
+
+
+def _point_csv_key(pt: OperatingPoint) -> tuple[object, ...]:
+    return (
+        pt.lighting_mode,
+        pt.blockage_level,
+        pt.orientation_mode,
+        pt.mobility_mode,
+        round(float(pt.speed_mps), 6),
+        int(pt.n_ues),
+    )
+
 
 def run_sweep(
     sweep_name: str,
@@ -828,8 +1244,9 @@ def run_sweep(
     out_dir: Path,
     qtable_path: Path,
     resume: bool = False,
+    phys_cache: dict[tuple[tuple[object, ...], int, str], dict[str, float | int | str]] | None = None,
 ) -> dict[str, object]:
-    """Run one full Week 6 sub-sweep with checkpointing, aggregation, and assertions."""
+    """Run one full Week 6 sub-sweep with checkpointing, physical-key caching, and assertions."""
     t_sweep0 = time.perf_counter()
     raw_dir = out_dir / "raw"
     summary_dir = out_dir / "summary"
@@ -854,38 +1271,62 @@ def run_sweep(
                     int(row["seed"]),
                 )
             )
+            if phys_cache is not None:
+                phys_cache[(_row_physical_key(row), int(row["seed"]), str(row["controller"]))] = row
     else:
-        # Fresh run: initialize raw CSV with header
         with raw_path.open("w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=RAW_COLUMNS)
             writer.writeheader()
             f.flush()
 
-    # Build pending jobs (one job = one (setting_label, seed) pair)
     total_jobs = len(points) * len(seeds)
     pending_jobs: list[tuple[OperatingPoint, int, float, list[str], str]] = []
+    cached_rows_to_write: list[dict[str, float | int | str]] = []
+
     for pt in points:
+        pkey = _point_csv_key(pt)
         for seed in seeds:
-            missing_ctrls = [
-                c
-                for c in CONTROLLERS
-                if (sweep_name, pt.setting_label, c, seed) not in completed_keys
-            ]
+            missing_ctrls: list[str] = []
+            for c in CONTROLLERS:
+                if (sweep_name, pt.setting_label, c, seed) in completed_keys:
+                    continue
+                if phys_cache is not None and (pkey, seed, c) in phys_cache:
+                    cloned = dict(phys_cache[(pkey, seed, c)])
+                    cloned["sweep"] = sweep_name
+                    cloned["setting_label"] = pt.setting_label
+                    cached_rows_to_write.append(cloned)
+                    completed_keys.add((sweep_name, pt.setting_label, c, seed))
+                else:
+                    missing_ctrls.append(c)
             if missing_ctrls:
                 pending_jobs.append(
                     (pt, seed, duration_s, missing_ctrls, str(qtable_path))
                 )
+
+    if cached_rows_to_write:
+        if not raw_path.is_file():
+            with raw_path.open("w", newline="", encoding="utf-8") as f:
+                csv.DictWriter(f, fieldnames=RAW_COLUMNS).writeheader()
+        with raw_path.open("a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=RAW_COLUMNS)
+            for row in cached_rows_to_write:
+                writer.writerow(_format_raw_row(row))
+            f.flush()
 
     jobs_skipped = total_jobs - len(pending_jobs)
     executed_episodes = 0
     all_workers_q_invariant = True
 
     if not pending_jobs:
+        note = (
+            f"reused {len(cached_rows_to_write)} cached rows"
+            if cached_rows_to_write
+            else "resumed: 0 new episodes"
+        )
         print(
-            f"[{sweep_name}] {total_jobs}/{total_jobs} jobs (resumed: 0 new episodes) | 0.0s elapsed | ETA 0.0s"
+            f"[{sweep_name}] {total_jobs}/{total_jobs} jobs ({note}) | 0.0s elapsed | ETA 0.0s"
         )
     else:
-        # Ensure header exists if resuming into a missing file
         if not raw_path.is_file():
             with raw_path.open("w", newline="", encoding="utf-8") as f:
                 writer = csv.DictWriter(f, fieldnames=RAW_COLUMNS)
@@ -904,6 +1345,10 @@ def run_sweep(
                     all_workers_q_invariant = all_workers_q_invariant and q_ok
                     for row in job_rows:
                         writer.writerow(_format_raw_row(row))
+                        if phys_cache is not None:
+                            phys_cache[
+                                (_row_physical_key(row), int(row["seed"]), str(row["controller"]))
+                            ] = row
                     f.flush()
                     executed_episodes += len(job_rows)
                     completed_new += 1
@@ -922,6 +1367,10 @@ def run_sweep(
                         all_workers_q_invariant = all_workers_q_invariant and q_ok
                         for row in job_rows:
                             writer.writerow(_format_raw_row(row))
+                            if phys_cache is not None:
+                                phys_cache[
+                                    (_row_physical_key(row), int(row["seed"]), str(row["controller"]))
+                                ] = row
                         f.flush()
                         executed_episodes += len(job_rows)
                         completed_new += 1
@@ -938,6 +1387,7 @@ def run_sweep(
 
     # Verify no duplicate (sweep, setting_label, controller, seed) entries
     seen_keys: set[tuple[str, str, str, int]] = set()
+    max_cause_err = 0.0
     for row in all_raw_rows:
         k = (
             str(row["sweep"]),
@@ -948,12 +1398,17 @@ def run_sweep(
         if k in seen_keys:
             raise AssertionError(f"Duplicate raw CSV key detected in {raw_path}: {k}")
         seen_keys.add(k)
+        c_sum = sum(float(row[c]) for c in OUTAGE_CAUSE_COLS)
+        err = abs(c_sum - float(row["outage_pct"]))
+        if err > max_cause_err:
+            max_cause_err = err
+    assert max_cause_err < 1e-6, (
+        f"Outage-cause CSV conservation error {max_cause_err:.2e} exceeded threshold in {raw_path}"
+    )
 
-    # Aggregate raw -> summary CSV
     summary_rows = aggregate_sweep_raw_to_summary(all_raw_rows, points)
     _write_summary_csv(summary_rows, summary_path)
 
-    # Post-sweep integrity assertions (Section 5.5)
     raw_numeric_cols = ["speed_mps", "duration_s"] + NUMERIC_METRICS
     summary_numeric_cols = ["speed_mps"] + [
         f"{m}_{s}"
@@ -969,18 +1424,17 @@ def run_sweep(
         f"raw(nan={raw_nan}, inf={raw_inf}), summary(nan={sum_nan}, inf={sum_inf})"
     )
 
-    proposed_sub_flips = [
+    guarded_sub_flips = [
         int(row["sub_timer_flips"])
         for row in all_raw_rows
-        if str(row["controller"]) in PROPOSED_CONTROLLERS
+        if str(row["controller"]) in GUARDED_CONTROLLERS
     ]
-    max_prop_sub_flips = max(proposed_sub_flips) if proposed_sub_flips else 0
-    assert max_prop_sub_flips == 0, (
+    max_guarded_sub_flips = max(guarded_sub_flips) if guarded_sub_flips else 0
+    assert max_guarded_sub_flips == 0, (
         f"Dwell-timer invariant failed in sweep '{sweep_name}': "
-        f"max Proposed sub_timer_flips = {max_prop_sub_flips}"
+        f"max guarded sub_timer_flips = {max_guarded_sub_flips}"
     )
 
-    # Verify disk & loaded in-memory Q-table bit-exact invariance
     q_disk_after = np.load(qtable_path)
     ql_check = TabularQLearningSleepLBController(
         n_lifi_aps=16,
@@ -1001,10 +1455,12 @@ def run_sweep(
         "raw_rows": len(all_raw_rows),
         "summary_rows": len(summary_rows),
         "nan_count": total_nan,
-        "max_proposed_sub_timer_flips": max_prop_sub_flips,
+        "max_proposed_sub_timer_flips": max_guarded_sub_flips,
+        "max_outage_cause_err": round(max_cause_err, 12),
         "qtable_invariant": q_invariant,
         "wall_clock_s": round(sweep_wall_s, 3),
         "executed_episodes": executed_episodes,
+        "cached_rows_reused": len(cached_rows_to_write),
     }
 
 
@@ -1015,7 +1471,7 @@ def run_sweep(
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     default_workers = min(4, max(1, (os.cpu_count() or 2) - 1))
     parser = argparse.ArgumentParser(
-        description="Week 6 Multi-Seed Monte Carlo Experiment Runner (hlwnet_sleep_lb)"
+        description="Week 6 Hardened Multi-Seed Monte Carlo Experiment Runner (hlwnet_sleep_lb)"
     )
     parser.add_argument(
         "--sweep",
@@ -1027,7 +1483,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--seeds",
         type=int,
         default=15,
-        help="Number of unseen seeds starting at 200 (default: 15 -> 200..214).",
+        help="Number of seeds starting at --seed-start (default: 15).",
+    )
+    parser.add_argument(
+        "--seed-start",
+        type=int,
+        default=200,
+        help="First seed index (default: 200; dev=200..289, smoke=290..299, test=300..499).",
+    )
+    parser.add_argument(
+        "--partition",
+        choices=["dev", "smoke", "test"],
+        default=None,
+        help="Seed partition mode (default: inferred from --seed-start; 'test' enforces freeze tag + clean source tree).",
     )
     parser.add_argument(
         "--duration",
@@ -1044,7 +1512,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--out-dir",
         type=str,
-        default="outputs/week6",
+        default="outputs/week6_dev",
         help="Output directory for raw CSVs, summary CSVs, manifest, and figures.",
     )
     parser.add_argument(
@@ -1080,13 +1548,33 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
     if args.workers < 1:
         raise ValueError(f"--workers must be >= 1, got {args.workers}")
 
-    seeds = generate_default_seeds(args.seeds)
+    partition = args.partition or infer_partition(args.seed_start)
+    seeds = generate_seeds(
+        n_seeds=args.seeds, seed_start=args.seed_start, partition=partition
+    )
+
+    # Enforce strict freeze gate for any test partition (or seed >= 300)
+    require_freeze = (partition == "test") or any(s >= 300 for s in seeds)
+    git_info = check_source_tree_and_freeze_tag(require_freeze=require_freeze)
+
     qtable_path = ROOT_DIR / config.QL_QTABLE_PATH
     if not qtable_path.is_file():
         raise FileNotFoundError(f"Frozen Week 4 Q-table not found at {qtable_path}")
 
     matrix = build_sweep_matrix()
     selected_sweeps = SWEEP_NAMES if args.sweep == "all" else [args.sweep]
+
+    # Cross-sweep physical-point cache ensures bit-exact identity across repeated
+    # nominal slots (daylight x4, nighttime x2) and avoids redundant simulation work.
+    phys_cache: dict[tuple[tuple[object, ...], int, str], dict[str, float | int | str]] = {}
+    if args.resume:
+        for s_name in SWEEP_NAMES:
+            r_path = out_dir / "raw" / f"week6_{s_name}_raw.csv"
+            if r_path.is_file():
+                for row in _read_raw_csv(r_path):
+                    phys_cache[
+                        (_row_physical_key(row), int(row["seed"]), str(row["controller"]))
+                    ] = row
 
     sweep_manifest_entries: dict[str, dict[str, object]] = {}
     sweep_exec_stats: dict[str, dict[str, object]] = {}
@@ -1101,14 +1589,15 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
             out_dir=out_dir,
             qtable_path=qtable_path,
             resume=args.resume,
+            phys_cache=phys_cache,
         )
         sweep_exec_stats[s_name] = stats
-        # Clean manifest schema fields (Section 5.5)
         sweep_manifest_entries[s_name] = {
             "raw_rows": stats["raw_rows"],
             "summary_rows": stats["summary_rows"],
             "nan_count": stats["nan_count"],
             "max_proposed_sub_timer_flips": stats["max_proposed_sub_timer_flips"],
+            "max_outage_cause_err": stats["max_outage_cause_err"],
             "qtable_invariant": stats["qtable_invariant"],
             "wall_clock_s": stats["wall_clock_s"],
         }
@@ -1116,7 +1605,9 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
             out_dir=out_dir,
             qtable_path=qtable_path,
             seeds=seeds,
+            partition=partition,
             duration_s=args.duration,
+            git_info=git_info,
             sweep_updates={s_name: sweep_manifest_entries[s_name]},
         )
 
@@ -1128,6 +1619,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, object]:
 
     return {
         "out_dir": str(out_dir),
+        "partition": partition,
         "seeds": seeds,
         "duration_s": float(args.duration),
         "sweeps": sweep_exec_stats,

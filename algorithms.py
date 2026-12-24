@@ -1,10 +1,17 @@
 """
 algorithms.py
-Four fair comparison baselines for Week 3 (Power & Baselines):
-  1. AlwaysOnBaseline             (No Sleep / Max-Throughput Reference)
-  2. RandomSleepBaseline          (Random AP-Sleep Lower Bound)
-  3. BlockageBlindTrafficBaseline (Instantaneous SINR/Traffic Controller)
-  4. GreedyEEBaseline             (O(N^2) Greedy EE-Ordered Upper Bound)
+AP-sleep and load-balancing controllers for the hlwnet_sleep_lb simulator:
+  - Shared ProposedAssociator (EWMA SINR/rate smoothing, blockage-persistence
+    ride-through, stricter VHO margins, and Wi-Fi airtime cap)
+  - Vanilla & fair baselines:
+      1. AlwaysOnBaseline             (Always-On & Always-On (+Prop. Assoc))
+      2. RandomSleepBaseline          (Random-Sleep lower bound)
+      3. BlockageBlindTrafficBaseline (Blockage-Blind half-cap & full-cap)
+      4. GreedyEEBaseline             (Myopic centralized O(N^2) checks / O(N^3 U)
+                                       work Greedy-EE & Greedy-EE (+Prop. Assoc + Guards))
+  - Proposed controllers:
+      5. HysteresisSleepLBController       (Proposed-Hyst, O(N * U))
+      6. TabularQLearningSleepLBController (Proposed-QL, O(N * U), 243x4 Q-table)
 """
 
 from collections import deque
@@ -175,6 +182,391 @@ class BaseSleepLBController:
 
 
 # =============================================================================
+# SHARED ASSOCIATION ENGINE (MECHANISMS 1, 2 & 4 FROM PROPOSED CONTROLLERS)
+# =============================================================================
+class ProposedAssociator:
+    """
+    Shared orientation- and blockage-aware user association engine implementing
+    Mechanisms 1, 2, and 4 using locked config.py parameters (including
+    config.HYST_HO_MARGIN = 1.28 vs. vanilla baseline 1.25):
+      - Mechanism 1: Sliding-window EWMA optical SINR smoothing + unblocked-
+                     conditioned rate smoothing + per-link drop-streak tracking.
+      - Mechanism 2: Blockage-persistence ride-through (0.40 s HHO / 0.60 s VHO).
+      - Mechanism 4: Load-aware descending association with HHO hysteresis,
+                     Wi-Fi offload penalty, VHO return gate, and Wi-Fi cap.
+
+    Supports explicit pending-UE ordering:
+      - order_by="smoothed_rate": matches Proposed-Hyst (default for fair baselines)
+      - order_by="inst_sinr":     matches Proposed-QL (preserves exact parity)
+    """
+
+    def __init__(
+        self,
+        n_lifi_aps: int = 16,
+        sinr_threshold_db: float = 20.0,
+        control_interval_s: float | None = None,
+        sinr_window_steps: int | None = None,
+        sinr_ewma_alpha: float | None = None,
+        sinr_clip_floor_db: float | None = None,
+        hho_persist_s: float | None = None,
+        vho_persist_s: float | None = None,
+        wifi_util_cap: float | None = None,
+        ho_margin: float | None = None,
+        wifi_offload_penalty: float | None = None,
+        vho_return_margin: float | None = None,
+        vho_return_sinr_db: float | None = None,
+        order_by: str = "smoothed_rate",
+    ):
+        if order_by not in {"smoothed_rate", "inst_sinr"}:
+            raise ValueError(
+                f"order_by must be 'smoothed_rate' or 'inst_sinr', got '{order_by}'"
+            )
+        self.n_lifi_aps = int(n_lifi_aps)
+        self.sinr_threshold_db = float(sinr_threshold_db)
+        self.control_interval_s = (
+            config.CONTROL_INTERVAL_S
+            if control_interval_s is None
+            else float(control_interval_s)
+        )
+        self.sinr_window_steps = max(
+            1,
+            int(
+                config.HYST_SINR_WINDOW_STEPS
+                if sinr_window_steps is None
+                else sinr_window_steps
+            ),
+        )
+        self.sinr_ewma_alpha = float(
+            config.HYST_SINR_EWMA_ALPHA
+            if sinr_ewma_alpha is None
+            else sinr_ewma_alpha
+        )
+        self.sinr_clip_floor_db = float(
+            config.HYST_SINR_CLIP_FLOOR_DB
+            if sinr_clip_floor_db is None
+            else sinr_clip_floor_db
+        )
+        self.hho_persist_s = float(
+            config.HYST_HHO_PERSIST_S if hho_persist_s is None else hho_persist_s
+        )
+        self.vho_persist_s = float(
+            config.HYST_VHO_PERSIST_S if vho_persist_s is None else vho_persist_s
+        )
+        self.wifi_util_cap = float(
+            config.HYST_WIFI_UTIL_CAP if wifi_util_cap is None else wifi_util_cap
+        )
+        self.ho_margin = float(
+            config.HYST_HO_MARGIN if ho_margin is None else ho_margin
+        )
+        self.wifi_offload_penalty = float(
+            config.HYST_WIFI_OFFLOAD_PENALTY
+            if wifi_offload_penalty is None
+            else wifi_offload_penalty
+        )
+        self.vho_return_margin = float(
+            config.HYST_VHO_RETURN_MARGIN
+            if vho_return_margin is None
+            else vho_return_margin
+        )
+        self.vho_return_sinr_db = float(
+            config.HYST_VHO_RETURN_SINR_DB
+            if vho_return_sinr_db is None
+            else vho_return_sinr_db
+        )
+        self.order_by = order_by
+        self.reset()
+
+    def reset(self) -> None:
+        self.sinr_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
+        self.rate_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
+        self.link_drop_streak_s: np.ndarray | None = None
+        self.blockage_ridethrough_count = 0
+        self.wifi_cap_enforced_count = 0
+
+    def update_sliding_window(
+        self, lifi_sinr_db: np.ndarray, lifi_rate_full_mbps: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Mechanism 1: EWMA sliding-window SINR + unblocked-conditioned rate smoothing."""
+        clipped_sinr = np.clip(lifi_sinr_db, self.sinr_clip_floor_db, 60.0)
+        self.sinr_history.append(clipped_sinr)
+        self.rate_history.append(lifi_rate_full_mbps.copy())
+
+        k = len(self.sinr_history)
+        if k == 1 or self.sinr_ewma_alpha >= 1.0:
+            return clipped_sinr.copy(), lifi_rate_full_mbps.copy()
+
+        exponents = np.arange(k - 1, -1, -1, dtype=np.float64)
+        weights = (1.0 - self.sinr_ewma_alpha) ** exponents
+        weights /= np.sum(weights)
+
+        sinr_stack = np.stack(list(self.sinr_history), axis=0)
+        smoothed_sinr = np.tensordot(weights, sinr_stack, axes=(0, 0))
+
+        rate_stack = np.stack(list(self.rate_history), axis=0)
+        valid_stack = (rate_stack > 0.0).astype(np.float64)
+        w_3d = weights[:, None, None] * valid_stack
+        w_sum = np.sum(w_3d, axis=0)
+        cond_smoothed_rate = np.where(
+            w_sum > 1e-9,
+            np.sum(w_3d * rate_stack, axis=0) / np.maximum(w_sum, 1e-9),
+            0.0,
+        )
+        return smoothed_sinr, cond_smoothed_rate
+
+    def update_channel_state(
+        self,
+        lifi_sinr_db: np.ndarray,
+        lifi_rate_full_mbps: np.ndarray,
+        step_idx: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Advance drop streaks and sliding-window buffers once per control step.
+        Returns (inst_valid, smoothed_sinr_db, cond_smoothed_rate, eff_full_rate).
+        """
+        n_lifi, n_ues = lifi_rate_full_mbps.shape
+        inst_valid = lifi_sinr_db >= self.sinr_threshold_db
+
+        if (
+            step_idx == 0
+            or self.link_drop_streak_s is None
+            or self.link_drop_streak_s.shape != (n_lifi, n_ues)
+        ):
+            self.link_drop_streak_s = np.where(inst_valid, 0.0, self.vho_persist_s)
+        else:
+            self.link_drop_streak_s = np.where(
+                inst_valid, 0.0, self.link_drop_streak_s + self.control_interval_s
+            )
+
+        smoothed_sinr_db, cond_smoothed_rate = self.update_sliding_window(
+            lifi_sinr_db, lifi_rate_full_mbps
+        )
+        eff_full_rate = np.where(inst_valid, cond_smoothed_rate, 0.0)
+        return inst_valid, smoothed_sinr_db, cond_smoothed_rate, eff_full_rate
+
+    def should_ridethrough(
+        self,
+        u: int,
+        prev_ap: int,
+        serving_mask: np.ndarray,
+        inst_valid: np.ndarray,
+    ) -> bool:
+        """Mechanism 2: Check whether UE u should hold its dropped serving LiFi AP."""
+        if (
+            prev_ap >= 0
+            and serving_mask[prev_ap]
+            and not inst_valid[prev_ap, u]
+            and self.link_drop_streak_s is not None
+        ):
+            drop_s = float(self.link_drop_streak_s[prev_ap, u])
+            alt_serving = bool(
+                np.any(
+                    serving_mask
+                    & inst_valid[:, u]
+                    & (np.arange(self.n_lifi_aps) != prev_ap)
+                )
+            )
+            persist_thresh = (
+                self.hho_persist_s if alt_serving else self.vho_persist_s
+            )
+            return drop_s < persist_thresh - 1e-9
+        return False
+
+    def choose_lifi_or_wifi(
+        self,
+        u: int,
+        prev_ap: int,
+        chosen_lifi_ap: int,
+        chosen_lifi_rate: float,
+        smoothed_sinr_db: np.ndarray,
+        wifi_rate_single_mbps: np.ndarray,
+        wifi_load: int,
+        remaining_prev_wifi: int,
+    ) -> tuple[int, int]:
+        """
+        Mechanism 4: Decide between chosen_lifi_ap and Wi-Fi (-1) using VHO
+        hysteresis margins and the concurrent Wi-Fi airtime cap.
+        Returns (final_choice, wifi_cap_enforced_inc).
+        """
+        max_wifi_users = max(1, int(np.floor(self.wifi_util_cap * 4.0 + 1e-9)))
+        proj_wifi_users = wifi_load + remaining_prev_wifi + 1
+        wifi_would_exceed_cap = proj_wifi_users > max_wifi_users
+        wifi_est = wifi_rate_single_mbps[u] / max(proj_wifi_users, 1)
+        cap_inc = 0
+
+        if prev_ap == -1:
+            if wifi_would_exceed_cap and chosen_lifi_ap >= 0:
+                cap_inc = 1
+                final_choice = chosen_lifi_ap
+            elif (
+                chosen_lifi_ap >= 0
+                and smoothed_sinr_db[chosen_lifi_ap, u] >= self.vho_return_sinr_db
+                and chosen_lifi_rate > self.vho_return_margin * wifi_est
+            ):
+                final_choice = chosen_lifi_ap
+            else:
+                final_choice = -1
+        else:
+            if chosen_lifi_ap >= 0:
+                if (not wifi_would_exceed_cap) and (
+                    wifi_est
+                    > self.wifi_offload_penalty * self.ho_margin * chosen_lifi_rate
+                ):
+                    final_choice = -1
+                else:
+                    if wifi_would_exceed_cap and wifi_est > chosen_lifi_rate:
+                        cap_inc = 1
+                    final_choice = chosen_lifi_ap
+            else:
+                final_choice = -1
+
+        return final_choice, cap_inc
+
+    def peek_associate(
+        self,
+        lifi_sinr_db: np.ndarray,
+        eff_full_rate: np.ndarray,
+        smoothed_sinr_db: np.ndarray,
+        inst_valid: np.ndarray,
+        wifi_rate_single_mbps: np.ndarray,
+        ap_states: np.ndarray,
+        prev_assoc: np.ndarray,
+        power_model: PowerModel,
+        step_idx: int,
+    ) -> tuple[np.ndarray, int, int, int]:
+        """
+        Side-effect-free user association for a candidate ap_states vector using
+        the current step's already-updated channel state.
+        Returns (assoc, checks_performed, ridethrough_inc, wifi_cap_inc).
+        """
+        n_lifi, n_ues = eff_full_rate.shape
+        cap_factors = power_model.get_capacity_factors(ap_states)
+        serving_mask = cap_factors > 0.0
+
+        assoc = np.full(n_ues, -1, dtype=int)
+        lifi_load = np.zeros(n_lifi, dtype=int)
+        wifi_load = 0
+        checks = n_lifi
+        ridethrough_inc = 0
+        wifi_cap_inc = 0
+
+        pending_ues: list[int] = []
+        for u in range(n_ues):
+            prev_ap = int(prev_assoc[u]) if step_idx > 0 else -2
+
+            if self.should_ridethrough(u, prev_ap, serving_mask, inst_valid):
+                assoc[u] = prev_ap
+                lifi_load[prev_ap] += 1
+                ridethrough_inc += 1
+                continue
+
+            if not np.any(serving_mask & inst_valid[:, u]):
+                assoc[u] = -1
+                wifi_load += 1
+            else:
+                pending_ues.append(u)
+
+        if pending_ues:
+            pend_arr = np.array(pending_ues, dtype=int)
+            valid_mat = serving_mask[:, None] & inst_valid
+            if self.order_by == "inst_sinr":
+                best_key = np.max(
+                    np.where(valid_mat[:, pend_arr], lifi_sinr_db[:, pend_arr], -np.inf),
+                    axis=0,
+                )
+            else:
+                best_key = np.max(
+                    np.where(valid_mat[:, pend_arr], eff_full_rate[:, pend_arr], -1.0),
+                    axis=0,
+                )
+            ordered_pending = pend_arr[np.argsort(-best_key)]
+
+            remaining_prev_wifi = int(
+                np.sum((prev_assoc[ordered_pending] == -1) if step_idx > 0 else 0)
+            )
+
+            for u in ordered_pending:
+                prev_ap = int(prev_assoc[u]) if step_idx > 0 else -2
+                if prev_ap == -1:
+                    remaining_prev_wifi = max(0, remaining_prev_wifi - 1)
+
+                valid_aps = np.where(serving_mask & inst_valid[:, u])[0]
+                checks += int(len(valid_aps))
+
+                best_ap = -1
+                best_rate = -1.0
+                for ap_idx in valid_aps:
+                    est = (
+                        cap_factors[ap_idx]
+                        * eff_full_rate[ap_idx, u]
+                        / (lifi_load[ap_idx] + 1)
+                    )
+                    if est > best_rate:
+                        best_rate = est
+                        best_ap = int(ap_idx)
+
+                if prev_ap >= 0 and prev_ap in valid_aps:
+                    stay_rate = (
+                        cap_factors[prev_ap]
+                        * eff_full_rate[prev_ap, u]
+                        / (lifi_load[prev_ap] + 1)
+                    )
+                    if best_ap != prev_ap and best_rate <= self.ho_margin * stay_rate:
+                        best_ap = prev_ap
+                        best_rate = stay_rate
+
+                final_choice, cap_inc = self.choose_lifi_or_wifi(
+                    u=u,
+                    prev_ap=prev_ap,
+                    chosen_lifi_ap=best_ap,
+                    chosen_lifi_rate=best_rate,
+                    smoothed_sinr_db=smoothed_sinr_db,
+                    wifi_rate_single_mbps=wifi_rate_single_mbps,
+                    wifi_load=wifi_load,
+                    remaining_prev_wifi=remaining_prev_wifi,
+                )
+                wifi_cap_inc += cap_inc
+
+                assoc[u] = final_choice
+                if final_choice >= 0:
+                    lifi_load[final_choice] += 1
+                else:
+                    wifi_load += 1
+
+        return assoc, checks, ridethrough_inc, wifi_cap_inc
+
+    def commit_counters(self, ridethrough_inc: int, wifi_cap_inc: int) -> None:
+        self.blockage_ridethrough_count += int(ridethrough_inc)
+        self.wifi_cap_enforced_count += int(wifi_cap_inc)
+
+    def associate(
+        self,
+        lifi_sinr_db: np.ndarray,
+        eff_full_rate: np.ndarray,
+        smoothed_sinr_db: np.ndarray,
+        inst_valid: np.ndarray,
+        wifi_rate_single_mbps: np.ndarray,
+        ap_states: np.ndarray,
+        prev_assoc: np.ndarray,
+        power_model: PowerModel,
+        step_idx: int,
+    ) -> tuple[np.ndarray, int, int]:
+        """Run association and commit mechanism counters once for this step."""
+        assoc, checks, rt_inc, wc_inc = self.peek_associate(
+            lifi_sinr_db=lifi_sinr_db,
+            eff_full_rate=eff_full_rate,
+            smoothed_sinr_db=smoothed_sinr_db,
+            inst_valid=inst_valid,
+            wifi_rate_single_mbps=wifi_rate_single_mbps,
+            ap_states=ap_states,
+            prev_assoc=prev_assoc,
+            power_model=power_model,
+            step_idx=step_idx,
+        )
+        self.commit_counters(rt_inc, wc_inc)
+        return assoc, checks, wc_inc
+
+
+# =============================================================================
 # BASELINE 1: ALWAYS-ON (NO SLEEP) HLWNET LOAD BALANCING
 # =============================================================================
 class AlwaysOnBaseline(BaseSleepLBController):
@@ -185,12 +577,19 @@ class AlwaysOnBaseline(BaseSleepLBController):
         n_lifi_aps: int = 16,
         sinr_threshold_db: float = 20.0,
         use_blockage_ride_through: bool = False,
+        use_proposed_assoc: bool = False,
         control_interval_s: float | None = None,
         hho_persist_s: float | None = None,
         vho_persist_s: float | None = None,
+        name: str | None = None,
     ):
         super().__init__(n_lifi_aps=n_lifi_aps, sinr_threshold_db=sinr_threshold_db)
         self.use_blockage_ride_through = bool(use_blockage_ride_through)
+        self.use_proposed_assoc = bool(use_proposed_assoc)
+        if name is not None:
+            self.name = name
+        elif self.use_proposed_assoc:
+            self.name = "Always-On (+Prop. Assoc)"
         self.control_interval_s = (
             config.CONTROL_INTERVAL_S
             if control_interval_s is None
@@ -202,12 +601,27 @@ class AlwaysOnBaseline(BaseSleepLBController):
         self.vho_persist_s = float(
             config.HYST_VHO_PERSIST_S if vho_persist_s is None else vho_persist_s
         )
+        self.associator: ProposedAssociator | None = (
+            ProposedAssociator(
+                n_lifi_aps=self.n_lifi_aps,
+                sinr_threshold_db=self.sinr_threshold_db,
+                control_interval_s=self.control_interval_s,
+                hho_persist_s=self.hho_persist_s,
+                vho_persist_s=self.vho_persist_s,
+                order_by="smoothed_rate",
+            )
+            if self.use_proposed_assoc
+            else None
+        )
         self.reset()
 
     def reset(self) -> None:
         self.step_idx = 0
         self.link_drop_streak_s: np.ndarray | None = None
         self.blockage_ridethrough_count = 0
+        self.wifi_cap_enforced_count = 0
+        if self.associator is not None:
+            self.associator.reset()
 
     def decide(
         self,
@@ -220,6 +634,34 @@ class AlwaysOnBaseline(BaseSleepLBController):
         power_model: PowerModel,
     ) -> ControlDecision:
         ap_states = np.full(self.n_lifi_aps, SleepTier.FULL_ACTIVE, dtype=int)
+        if self.use_proposed_assoc and self.associator is not None:
+            inst_valid, smoothed_sinr_db, _, eff_full_rate = (
+                self.associator.update_channel_state(
+                    lifi_sinr_db, lifi_rate_full_mbps, step_idx=self.step_idx
+                )
+            )
+            assoc, checks, wc_inc = self.associator.associate(
+                lifi_sinr_db=lifi_sinr_db,
+                eff_full_rate=eff_full_rate,
+                smoothed_sinr_db=smoothed_sinr_db,
+                inst_valid=inst_valid,
+                wifi_rate_single_mbps=wifi_rate_single_mbps,
+                ap_states=ap_states,
+                prev_assoc=prev_assoc,
+                power_model=power_model,
+                step_idx=self.step_idx,
+            )
+            self.link_drop_streak_s = self.associator.link_drop_streak_s
+            self.blockage_ridethrough_count = self.associator.blockage_ridethrough_count
+            self.wifi_cap_enforced_count = self.associator.wifi_cap_enforced_count
+            self.step_idx += 1
+            return ControlDecision(
+                ap_states=ap_states,
+                ue_associations=assoc,
+                checks_performed=checks,
+                wifi_cap_enforced=wc_inc,
+            )
+
         if not self.use_blockage_ride_through:
             assoc = associate_users_load_aware(
                 lifi_sinr_db,
@@ -399,11 +841,62 @@ class RandomSleepBaseline(BaseSleepLBController):
 class BlockageBlindTrafficBaseline(BaseSleepLBController):
     """
     Standard threshold/greedy controller reacting directly to instantaneous
-    SINR and user counts with NO sliding-window smoothing, NO blockage
-    persistence check, and NO dwell timers.
+    SINR and user counts with NO dwell timers and NO idle-grace hold.
+
+    Supports three modes:
+      - use_reduced_cap=True,  use_proposed_assoc=False : legacy half-cap variant
+      - use_reduced_cap=False, use_proposed_assoc=False : full-cap variant (vanilla assoc)
+      - use_reduced_cap=False, use_proposed_assoc=True  : full-cap + ProposedAssociator
+        (differs from Proposed-Hyst ONLY in sleep policy: 0 UEs -> DOZE, >=1 UE -> FULL_ACTIVE,
+        all APs remain association candidates, wake-up delay & energy still apply).
     """
 
     name = "Blockage-Blind"
+
+    def __init__(
+        self,
+        n_lifi_aps: int = 16,
+        sinr_threshold_db: float = 20.0,
+        use_reduced_cap: bool = True,
+        use_proposed_assoc: bool = False,
+        control_interval_s: float | None = None,
+        name: str | None = None,
+    ):
+        super().__init__(n_lifi_aps=n_lifi_aps, sinr_threshold_db=sinr_threshold_db)
+        self.use_reduced_cap = bool(use_reduced_cap)
+        self.use_proposed_assoc = bool(use_proposed_assoc)
+        self.control_interval_s = (
+            config.CONTROL_INTERVAL_S
+            if control_interval_s is None
+            else float(control_interval_s)
+        )
+        if name is not None:
+            self.name = name
+        elif self.use_proposed_assoc and not self.use_reduced_cap:
+            self.name = "Blockage-Blind (full-cap, +Prop. Assoc)"
+        elif self.use_proposed_assoc:
+            self.name = "Blockage-Blind (half-cap, +Prop. Assoc)"
+        elif not self.use_reduced_cap:
+            self.name = "Blockage-Blind (full-cap)"
+
+        self.associator: ProposedAssociator | None = (
+            ProposedAssociator(
+                n_lifi_aps=self.n_lifi_aps,
+                sinr_threshold_db=self.sinr_threshold_db,
+                control_interval_s=self.control_interval_s,
+                order_by="smoothed_rate",
+            )
+            if self.use_proposed_assoc
+            else None
+        )
+        self.reset()
+
+    def reset(self) -> None:
+        self.step_idx = 0
+        self.blockage_ridethrough_count = 0
+        self.wifi_cap_enforced_count = 0
+        if self.associator is not None:
+            self.associator.reset()
 
     def decide(
         self,
@@ -415,8 +908,51 @@ class BlockageBlindTrafficBaseline(BaseSleepLBController):
         lighting_mode: str,
         power_model: PowerModel,
     ) -> ControlDecision:
-        # Step 1: Evaluate instantaneous demand assuming all APs could serve
         all_active = np.full(self.n_lifi_aps, SleepTier.FULL_ACTIVE, dtype=int)
+
+        if self.use_proposed_assoc and self.associator is not None:
+            # Same association engine & ride-through as Proposed-Hyst; all 16 APs
+            # remain candidate serving APs (no sleep-dwell wake locks).
+            inst_valid, smoothed_sinr_db, _, eff_full_rate = (
+                self.associator.update_channel_state(
+                    lifi_sinr_db, lifi_rate_full_mbps, step_idx=self.step_idx
+                )
+            )
+            assoc, checks, wc_inc = self.associator.associate(
+                lifi_sinr_db=lifi_sinr_db,
+                eff_full_rate=eff_full_rate,
+                smoothed_sinr_db=smoothed_sinr_db,
+                inst_valid=inst_valid,
+                wifi_rate_single_mbps=wifi_rate_single_mbps,
+                ap_states=all_active,
+                prev_assoc=prev_assoc,
+                power_model=power_model,
+                step_idx=self.step_idx,
+            )
+            ap_states = np.full(self.n_lifi_aps, SleepTier.DOZE, dtype=int)
+            for i in range(self.n_lifi_aps):
+                ues = np.where(assoc == i)[0]
+                if len(ues) == 0:
+                    ap_states[i] = SleepTier.DOZE
+                elif len(ues) == 1 and self.use_reduced_cap:
+                    if 0.5 * lifi_rate_full_mbps[i, ues[0]] >= config.MIN_USER_RATE_MBPS:
+                        ap_states[i] = SleepTier.REDUCED_CAP
+                    else:
+                        ap_states[i] = SleepTier.FULL_ACTIVE
+                else:
+                    ap_states[i] = SleepTier.FULL_ACTIVE
+
+            self.blockage_ridethrough_count = self.associator.blockage_ridethrough_count
+            self.wifi_cap_enforced_count = self.associator.wifi_cap_enforced_count
+            self.step_idx += 1
+            return ControlDecision(
+                ap_states=ap_states,
+                ue_associations=assoc,
+                checks_performed=checks,
+                wifi_cap_enforced=wc_inc,
+            )
+
+        # Step 1: Evaluate instantaneous demand assuming all APs could serve
         inst_assoc = associate_users_load_aware(
             lifi_sinr_db,
             lifi_rate_full_mbps,
@@ -429,15 +965,14 @@ class BlockageBlindTrafficBaseline(BaseSleepLBController):
 
         # Step 2: Immediately step APs purely from instantaneous UE counts
         #   0 UEs -> DOZE (causes thrashing during 0.2-1.0 s blockages/tilt dips)
-        #   1 UE  -> REDUCED_CAP (if strong link) else FULL_ACTIVE
+        #   1 UE  -> REDUCED_CAP (if use_reduced_cap and 0.5*r >= min rate) else FULL_ACTIVE
         #  >=2 UEs -> FULL_ACTIVE
         ap_states = np.full(self.n_lifi_aps, SleepTier.DOZE, dtype=int)
         for i in range(self.n_lifi_aps):
             ues = np.where(inst_assoc == i)[0]
             if len(ues) == 0:
                 ap_states[i] = SleepTier.DOZE
-            elif len(ues) == 1:
-                # Step down to REDUCED_CAP if half-capacity still clears min rate
+            elif len(ues) == 1 and self.use_reduced_cap:
                 if 0.5 * lifi_rate_full_mbps[i, ues[0]] >= config.MIN_USER_RATE_MBPS:
                     ap_states[i] = SleepTier.REDUCED_CAP
                 else:
@@ -455,6 +990,7 @@ class BlockageBlindTrafficBaseline(BaseSleepLBController):
             self.sinr_threshold_db,
             prev_assoc=prev_assoc,
         )
+        self.step_idx += 1
         return ControlDecision(
             ap_states=ap_states,
             ue_associations=final_assoc,
@@ -463,16 +999,120 @@ class BlockageBlindTrafficBaseline(BaseSleepLBController):
 
 
 # =============================================================================
-# BASELINE 4: GREEDY EE-ORDERED AP-SLEEP (O(N^2) UPPER-BOUND APPROXIMATION)
+# BASELINE 4: GREEDY EE-ORDERED AP-SLEEP (MYOPIC CENTRALIZED BASELINE)
 # =============================================================================
 class GreedyEEBaseline(BaseSleepLBController):
     """
-    Iteratively steps AP sleep states in energy-efficiency order.
-    Worst-case complexity: O(N^2) -> at most N*(N+1)/2 = 136 candidate checks
-    for 16 LiFi APs (instead of 2^16 = 65,536 exhaustive combinations).
+    Myopic centralized greedy EE-ordered AP-sleep baseline (not an upper bound).
+    Worst-case complexity per control tick: O(N^2) candidate checks (at most
+    N*(N+1)/2 = 136 checks for N=16 APs) and O(N^3 * U) total association work.
+
+    Amortizes one-off AP transition energy over CONTROL_INTERVAL_S (200 ms),
+    matching Proposed-Hyst and Proposed-QL.
+
+    When use_proposed_assoc_and_guards=True, equips Greedy-EE with the shared
+    ProposedAssociator (order_by="smoothed_rate") plus identical minimum dwell
+    timers (2.0 s wake / 1.2 s sleep) and strict 1.0 s empty-AP idle-grace
+    (forbidding evicting users off a busy AP to bypass the idle timer).
     """
 
     name = "Greedy-EE"
+
+    def __init__(
+        self,
+        n_lifi_aps: int = 16,
+        sinr_threshold_db: float = 20.0,
+        control_interval_s: float | None = None,
+        use_proposed_assoc_and_guards: bool = False,
+        ap_idle_persist_s: float | None = None,
+        min_wake_dwell_s: float | None = None,
+        min_sleep_dwell_s: float | None = None,
+        name: str | None = None,
+    ):
+        super().__init__(n_lifi_aps=n_lifi_aps, sinr_threshold_db=sinr_threshold_db)
+        self.control_interval_s = (
+            config.CONTROL_INTERVAL_S
+            if control_interval_s is None
+            else float(control_interval_s)
+        )
+        self.use_proposed_assoc_and_guards = bool(use_proposed_assoc_and_guards)
+        self.ap_idle_persist_s = float(
+            config.HYST_AP_IDLE_PERSIST_S
+            if ap_idle_persist_s is None
+            else ap_idle_persist_s
+        )
+        self.min_wake_dwell_s = float(
+            config.HYST_MIN_WAKE_DWELL_S
+            if min_wake_dwell_s is None
+            else min_wake_dwell_s
+        )
+        self.min_sleep_dwell_s = float(
+            config.HYST_MIN_SLEEP_DWELL_S
+            if min_sleep_dwell_s is None
+            else min_sleep_dwell_s
+        )
+        if name is not None:
+            self.name = name
+        elif self.use_proposed_assoc_and_guards:
+            self.name = "Greedy-EE (+Prop. Assoc + Guards)"
+
+        self.associator: ProposedAssociator | None = (
+            ProposedAssociator(
+                n_lifi_aps=self.n_lifi_aps,
+                sinr_threshold_db=self.sinr_threshold_db,
+                control_interval_s=self.control_interval_s,
+                order_by="smoothed_rate",
+            )
+            if self.use_proposed_assoc_and_guards
+            else None
+        )
+        self.reset()
+
+    def reset(self) -> None:
+        self.step_idx = 0
+        self.ap_idle_streak_s = np.zeros(self.n_lifi_aps, dtype=np.float64)
+        init_dwell = max(self.min_wake_dwell_s, self.min_sleep_dwell_s) + 1.0
+        self.ap_dwell_elapsed_s = np.full(
+            self.n_lifi_aps, init_dwell, dtype=np.float64
+        )
+        self.sub_timer_flips_count = 0
+        self.dwell_suppressed_sleep_count = 0
+        self.dwell_suppressed_wake_count = 0
+        self.blockage_ridethrough_count = 0
+        self.wifi_cap_enforced_count = 0
+        if self.associator is not None:
+            self.associator.reset()
+
+    def _compute_ctrl_ee_and_outage(
+        self,
+        lifi_rate_full_mbps: np.ndarray,
+        wifi_rate_single_mbps: np.ndarray,
+        cand_states: np.ndarray,
+        assoc: np.ndarray,
+        prev_ap_states: np.ndarray,
+        lighting_mode: str,
+        power_model: PowerModel,
+    ) -> tuple[float, int]:
+        rates_mbps, wifi_util = compute_effective_rates(
+            lifi_rate_full_mbps, wifi_rate_single_mbps, cand_states, assoc, power_model
+        )
+        eff_prev = prev_ap_states if self.step_idx > 0 else cand_states
+        p_break = power_model.compute_step_power(
+            ap_states=cand_states,
+            prev_ap_states=eff_prev,
+            lighting_mode=lighting_mode,
+            ue_associations=assoc,
+            wifi_utilization=wifi_util,
+        )
+        # Amortize one-off transition energy over the full control interval (200 ms)
+        ctrl_power_w = (
+            (p_break.p_total - p_break.p_trans)
+            + (p_break.p_trans * power_model.dt) / max(self.control_interval_s, 1e-6)
+        )
+        total_bps = float(np.sum(rates_mbps)) * 1e6
+        ee = total_bps / ctrl_power_w if ctrl_power_w > 0.0 else 0.0
+        n_outage = int(np.sum(rates_mbps < config.MIN_USER_RATE_MBPS))
+        return ee, n_outage
 
     def _eval_ee_and_outage(
         self,
@@ -494,20 +1134,262 @@ class GreedyEEBaseline(BaseSleepLBController):
             self.sinr_threshold_db,
             prev_assoc=prev_assoc,
         )
-        rates_mbps, wifi_util = compute_effective_rates(
-            lifi_rate_full_mbps, wifi_rate_single_mbps, cand_states, assoc, power_model
-        )
-        p_break = power_model.compute_step_power(
-            ap_states=cand_states,
+        ee, n_outage = self._compute_ctrl_ee_and_outage(
+            lifi_rate_full_mbps=lifi_rate_full_mbps,
+            wifi_rate_single_mbps=wifi_rate_single_mbps,
+            cand_states=cand_states,
+            assoc=assoc,
             prev_ap_states=prev_ap_states,
             lighting_mode=lighting_mode,
-            ue_associations=assoc,
-            wifi_utilization=wifi_util,
+            power_model=power_model,
         )
-        total_bps = float(np.sum(rates_mbps)) * 1e6
-        ee = total_bps / p_break.p_total if p_break.p_total > 0.0 else 0.0
-        n_outage = int(np.sum(rates_mbps < config.MIN_USER_RATE_MBPS))
         return ee, n_outage, assoc
+
+    def _decide_guarded(
+        self,
+        lifi_sinr_db: np.ndarray,
+        lifi_rate_full_mbps: np.ndarray,
+        wifi_rate_single_mbps: np.ndarray,
+        prev_ap_states: np.ndarray,
+        prev_assoc: np.ndarray,
+        lighting_mode: str,
+        power_model: PowerModel,
+    ) -> ControlDecision:
+        assert self.associator is not None
+        n_lifi = self.n_lifi_aps
+        dt_ctrl = self.control_interval_s
+
+        if self.step_idx > 0:
+            self.ap_dwell_elapsed_s += dt_ctrl
+
+        # Advance channel smoothing & drop streaks exactly once per control step
+        inst_valid, smoothed_sinr_db, _, eff_full_rate = (
+            self.associator.update_channel_state(
+                lifi_sinr_db, lifi_rate_full_mbps, step_idx=self.step_idx
+            )
+        )
+
+        if self.step_idx == 0:
+            prev_serving = np.zeros(n_lifi, dtype=bool)
+            prev_sleeping = np.ones(n_lifi, dtype=bool)
+            locked_awake = np.zeros(n_lifi, dtype=bool)
+            locked_asleep = np.zeros(n_lifi, dtype=bool)
+        else:
+            prev_serving = prev_ap_states >= SleepTier.REDUCED_CAP
+            prev_sleeping = ~prev_serving
+            locked_awake = prev_serving & (
+                self.ap_dwell_elapsed_s < self.min_wake_dwell_s - 1e-9
+            )
+            locked_asleep = prev_sleeping & (
+                self.ap_dwell_elapsed_s < self.min_sleep_dwell_s - 1e-9
+            )
+
+        def eval_cand(
+            cand_states: np.ndarray,
+        ) -> tuple[float, int, np.ndarray, int, int, np.ndarray]:
+            states_eval = cand_states.copy()
+            assoc_c, _, rt_c, wc_c = self.associator.peek_associate(
+                lifi_sinr_db=lifi_sinr_db,
+                eff_full_rate=eff_full_rate,
+                smoothed_sinr_db=smoothed_sinr_db,
+                inst_valid=inst_valid,
+                wifi_rate_single_mbps=wifi_rate_single_mbps,
+                ap_states=states_eval,
+                prev_assoc=prev_assoc,
+                power_model=power_model,
+                step_idx=self.step_idx,
+            )
+            # Immediate multi-UE load promotion REDUCED_CAP -> FULL_ACTIVE for locked_awake APs
+            if self.step_idx > 0 and np.any(locked_awake):
+                loads_c = np.bincount(assoc_c[assoc_c >= 0], minlength=n_lifi)
+                promo = (
+                    locked_awake
+                    & (states_eval == SleepTier.REDUCED_CAP)
+                    & (loads_c >= 2)
+                )
+                if np.any(promo):
+                    states_eval[promo] = SleepTier.FULL_ACTIVE
+                    assoc_c, _, rt_c, wc_c = self.associator.peek_associate(
+                        lifi_sinr_db=lifi_sinr_db,
+                        eff_full_rate=eff_full_rate,
+                        smoothed_sinr_db=smoothed_sinr_db,
+                        inst_valid=inst_valid,
+                        wifi_rate_single_mbps=wifi_rate_single_mbps,
+                        ap_states=states_eval,
+                        prev_assoc=prev_assoc,
+                        power_model=power_model,
+                        step_idx=self.step_idx,
+                    )
+            ee_c, out_c = self._compute_ctrl_ee_and_outage(
+                lifi_rate_full_mbps=lifi_rate_full_mbps,
+                wifi_rate_single_mbps=wifi_rate_single_mbps,
+                cand_states=states_eval,
+                assoc=assoc_c,
+                prev_ap_states=prev_ap_states,
+                lighting_mode=lighting_mode,
+                power_model=power_model,
+            )
+            return ee_c, out_c, assoc_c, rt_c, wc_c, states_eval
+
+        # Initial candidate vector: lock dwell-constrained APs to prev_ap_states;
+        # initialize unlocked APs to FULL_ACTIVE for greedy step-down search.
+        best_states = np.full(n_lifi, SleepTier.FULL_ACTIVE, dtype=int)
+        remaining: list[int] = []
+        for i in range(n_lifi):
+            if locked_asleep[i]:
+                best_states[i] = int(prev_ap_states[i])
+                if np.any(inst_valid[i, :]):
+                    self.dwell_suppressed_wake_count += 1
+            elif locked_awake[i]:
+                best_states[i] = int(prev_ap_states[i])
+            else:
+                remaining.append(i)
+
+        best_ee, base_outages, best_assoc, best_rt, best_wc, best_states = eval_cand(
+            best_states
+        )
+
+        # Hold any unlocked empty prev_serving AP at prev_ap_states if its
+        # prospective idle duration (including this step) has not yet reached
+        # ap_idle_persist_s (1.0 s = 5 consecutive empty 200 ms steps).
+        if self.step_idx > 0:
+            init_loads = np.bincount(best_assoc[best_assoc >= 0], minlength=n_lifi)
+            pinned_idle_hold = False
+            next_remaining: list[int] = []
+            for ap_idx in remaining:
+                if prev_serving[ap_idx] and init_loads[ap_idx] == 0:
+                    prospective_idle_s = self.ap_idle_streak_s[ap_idx] + dt_ctrl
+                    if prospective_idle_s < self.ap_idle_persist_s - 1e-9:
+                        best_states[ap_idx] = int(prev_ap_states[ap_idx])
+                        self.dwell_suppressed_sleep_count += 1
+                        pinned_idle_hold = True
+                        continue
+                next_remaining.append(ap_idx)
+            remaining = next_remaining
+            if pinned_idle_hold:
+                best_ee, base_outages, best_assoc, best_rt, best_wc, best_states = (
+                    eval_cand(best_states)
+                )
+
+        checks = 0
+        while remaining:
+            curr_loads = np.bincount(best_assoc[best_assoc >= 0], minlength=n_lifi)
+            round_best_ap = None
+            round_best_states = None
+            round_best_ee = best_ee
+            round_best_assoc = best_assoc
+            round_best_rt = best_rt
+            round_best_wc = best_wc
+
+            for ap_idx in remaining:
+                if self.step_idx == 0 or prev_sleeping[ap_idx]:
+                    # Initial placement or keeping an unlocked sleeping AP asleep
+                    allow_doze = True
+                    allow_red = True
+                else:
+                    # Unlocked prev_serving AP:
+                    # Busy APs (curr_loads >= 1) are NOT idle and cannot jump to DOZE
+                    # by evicting their users to bypass the 1.0 s idle grace.
+                    if curr_loads[ap_idx] >= 2:
+                        allow_doze = False
+                        allow_red = False
+                    elif curr_loads[ap_idx] == 1:
+                        allow_doze = False
+                        allow_red = True
+                    else:
+                        prospective_idle_s = self.ap_idle_streak_s[ap_idx] + dt_ctrl
+                        if prospective_idle_s >= self.ap_idle_persist_s - 1e-9:
+                            allow_doze = True
+                            allow_red = True
+                        else:
+                            allow_doze = False
+                            allow_red = False
+
+                if not (allow_doze or allow_red):
+                    continue
+
+                checks += 1
+                improved_with_doze = False
+                if allow_doze:
+                    cand_doze = best_states.copy()
+                    cand_doze[ap_idx] = SleepTier.DOZE
+                    ee_d, out_d, assoc_d, rt_d, wc_d, states_d = eval_cand(cand_doze)
+                    if out_d <= base_outages and ee_d > round_best_ee:
+                        round_best_ee = ee_d
+                        round_best_ap = ap_idx
+                        round_best_states = states_d
+                        round_best_assoc = assoc_d
+                        round_best_rt = rt_d
+                        round_best_wc = wc_d
+                        improved_with_doze = True
+
+                if allow_red and not improved_with_doze:
+                    cand_red = best_states.copy()
+                    cand_red[ap_idx] = SleepTier.REDUCED_CAP
+                    ee_r, out_r, assoc_r, rt_r, wc_r, states_r = eval_cand(cand_red)
+                    if out_r <= base_outages and ee_r > round_best_ee:
+                        round_best_ee = ee_r
+                        round_best_ap = ap_idx
+                        round_best_states = states_r
+                        round_best_assoc = assoc_r
+                        round_best_rt = rt_r
+                        round_best_wc = wc_r
+
+            if round_best_ap is None or round_best_states is None:
+                break
+
+            best_states = round_best_states
+            best_ee = round_best_ee
+            best_assoc = round_best_assoc
+            best_rt = round_best_rt
+            best_wc = round_best_wc
+            remaining.remove(round_best_ap)
+
+        # Commit association counters once for the chosen decision
+        self.associator.commit_counters(best_rt, best_wc)
+        self.blockage_ridethrough_count = self.associator.blockage_ridethrough_count
+        self.wifi_cap_enforced_count = self.associator.wifi_cap_enforced_count
+
+        # Update idle streaks from final committed associations
+        final_loads = np.bincount(best_assoc[best_assoc >= 0], minlength=n_lifi)
+        for i in range(n_lifi):
+            if final_loads[i] > 0:
+                self.ap_idle_streak_s[i] = 0.0
+            else:
+                self.ap_idle_streak_s[i] += dt_ctrl
+
+        # Reset dwell timers on transitions and verify zero sub-timer flips invariant
+        if self.step_idx > 0:
+            flipped_aps = np.where(best_states != prev_ap_states)[0]
+            for ap_idx in flipped_aps:
+                prev_t = int(prev_ap_states[ap_idx])
+                new_t = int(best_states[ap_idx])
+                is_load_promotion = (
+                    prev_t == SleepTier.REDUCED_CAP
+                    and new_t == SleepTier.FULL_ACTIVE
+                    and final_loads[ap_idx] >= 2
+                )
+                if not is_load_promotion:
+                    req_dwell = (
+                        self.min_wake_dwell_s
+                        if prev_t >= SleepTier.REDUCED_CAP
+                        else self.min_sleep_dwell_s
+                    )
+                    if self.ap_dwell_elapsed_s[ap_idx] < req_dwell - 1e-9:
+                        self.sub_timer_flips_count += 1
+                self.ap_dwell_elapsed_s[ap_idx] = 0.0
+        else:
+            self.ap_dwell_elapsed_s[:] = (
+                max(self.min_wake_dwell_s, self.min_sleep_dwell_s) + 1.0
+            )
+
+        self.step_idx += 1
+        return ControlDecision(
+            ap_states=best_states,
+            ue_associations=best_assoc,
+            checks_performed=checks,
+            wifi_cap_enforced=best_wc,
+        )
 
     def decide(
         self,
@@ -519,6 +1401,17 @@ class GreedyEEBaseline(BaseSleepLBController):
         lighting_mode: str,
         power_model: PowerModel,
     ) -> ControlDecision:
+        if self.use_proposed_assoc_and_guards:
+            return self._decide_guarded(
+                lifi_sinr_db=lifi_sinr_db,
+                lifi_rate_full_mbps=lifi_rate_full_mbps,
+                wifi_rate_single_mbps=wifi_rate_single_mbps,
+                prev_ap_states=prev_ap_states,
+                prev_assoc=prev_assoc,
+                lighting_mode=lighting_mode,
+                power_model=power_model,
+            )
+
         # Start from all LiFi APs FULL_ACTIVE
         best_states = np.full(self.n_lifi_aps, SleepTier.FULL_ACTIVE, dtype=int)
         best_ee, base_outages, best_assoc = self._eval_ee_and_outage(
@@ -593,6 +1486,7 @@ class GreedyEEBaseline(BaseSleepLBController):
             best_assoc = round_best_assoc
             remaining.remove(round_best_ap)
 
+        self.step_idx += 1
         return ControlDecision(
             ap_states=best_states,
             ue_associations=best_assoc,
@@ -744,14 +1638,61 @@ class HysteresisSleepLBController(BaseSleepLBController):
             else enable_listen_standby
         )
 
+        self.associator = ProposedAssociator(
+            n_lifi_aps=self.n_lifi_aps,
+            sinr_threshold_db=self.sinr_threshold_db,
+            control_interval_s=self.control_interval_s,
+            sinr_window_steps=self.sinr_window_steps,
+            sinr_ewma_alpha=self.sinr_ewma_alpha,
+            sinr_clip_floor_db=self.sinr_clip_floor_db,
+            hho_persist_s=self.hho_persist_s,
+            vho_persist_s=self.vho_persist_s,
+            wifi_util_cap=self.wifi_util_cap,
+            ho_margin=self.ho_margin,
+            wifi_offload_penalty=self.wifi_offload_penalty,
+            vho_return_margin=self.vho_return_margin,
+            vho_return_sinr_db=self.vho_return_sinr_db,
+            order_by="smoothed_rate",
+        )
+
         self.reset()
+
+    @property
+    def sinr_history(self) -> deque[np.ndarray]:
+        return self.associator.sinr_history
+
+    @property
+    def rate_history(self) -> deque[np.ndarray]:
+        return self.associator.rate_history
+
+    @property
+    def link_drop_streak_s(self) -> np.ndarray | None:
+        return self.associator.link_drop_streak_s
+
+    @link_drop_streak_s.setter
+    def link_drop_streak_s(self, value: np.ndarray | None) -> None:
+        self.associator.link_drop_streak_s = value
+
+    @property
+    def blockage_ridethrough_count(self) -> int:
+        return self.associator.blockage_ridethrough_count
+
+    @blockage_ridethrough_count.setter
+    def blockage_ridethrough_count(self, value: int) -> None:
+        self.associator.blockage_ridethrough_count = int(value)
+
+    @property
+    def wifi_cap_enforced_count(self) -> int:
+        return self.associator.wifi_cap_enforced_count
+
+    @wifi_cap_enforced_count.setter
+    def wifi_cap_enforced_count(self, value: int) -> None:
+        self.associator.wifi_cap_enforced_count = int(value)
 
     def reset(self) -> None:
         """Clear sliding windows, persistence counters, dwell timers, and diagnostics."""
         self.step_idx = 0
-        self.sinr_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
-        self.rate_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
-        self.link_drop_streak_s: np.ndarray | None = None
+        self.associator.reset()
         self.ap_idle_streak_s = np.zeros(self.n_lifi_aps, dtype=np.float64)
         init_dwell = max(self.min_wake_dwell_s, self.min_sleep_dwell_s) + 1.0
         self.ap_dwell_elapsed_s = np.full(
@@ -763,42 +1704,14 @@ class HysteresisSleepLBController(BaseSleepLBController):
         self.dwell_suppressed_sleep_count = 0
         self.dwell_suppressed_wake_count = 0
         self.sub_timer_flips_count = 0
-        self.blockage_ridethrough_count = 0
-        self.wifi_cap_enforced_count = 0
 
     def _update_sliding_window(
         self, lifi_sinr_db: np.ndarray, lifi_rate_full_mbps: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Mechanism 1: Exponentially weighted sliding-window optical SINR smoothing
-        plus unblocked-conditioned rate smoothing (filters AR(1) tilt fluctuations
-        without letting past 0-Mbps human blockages halve newly recovered rates).
-        """
-        clipped_sinr = np.clip(lifi_sinr_db, self.sinr_clip_floor_db, 60.0)
-        self.sinr_history.append(clipped_sinr)
-        self.rate_history.append(lifi_rate_full_mbps.copy())
-
-        k = len(self.sinr_history)
-        if k == 1 or self.sinr_ewma_alpha >= 1.0:
-            return clipped_sinr.copy(), lifi_rate_full_mbps.copy()
-
-        exponents = np.arange(k - 1, -1, -1, dtype=np.float64)
-        weights = (1.0 - self.sinr_ewma_alpha) ** exponents
-        weights /= np.sum(weights)
-
-        sinr_stack = np.stack(list(self.sinr_history), axis=0)
-        smoothed_sinr = np.tensordot(weights, sinr_stack, axes=(0, 0))
-
-        rate_stack = np.stack(list(self.rate_history), axis=0)
-        valid_stack = (rate_stack > 0.0).astype(np.float64)
-        w_3d = weights[:, None, None] * valid_stack
-        w_sum = np.sum(w_3d, axis=0)
-        cond_smoothed_rate = np.where(
-            w_sum > 1e-9,
-            np.sum(w_3d * rate_stack, axis=0) / np.maximum(w_sum, 1e-9),
-            0.0,
+        """Delegate Mechanism 1 sliding-window smoothing to ProposedAssociator."""
+        return self.associator.update_sliding_window(
+            lifi_sinr_db, lifi_rate_full_mbps
         )
-        return smoothed_sinr, cond_smoothed_rate
 
     def decide(
         self,
@@ -812,27 +1725,17 @@ class HysteresisSleepLBController(BaseSleepLBController):
     ) -> ControlDecision:
         n_lifi, n_ues = lifi_rate_full_mbps.shape
         dt_ctrl = self.control_interval_s
-        inst_valid = lifi_sinr_db >= self.sinr_threshold_db
         wifi_cap_before = self.wifi_cap_enforced_count
 
-        # Initialize or advance per-link drop streak & AP dwell clocks
-        if (
-            self.step_idx == 0
-            or self.link_drop_streak_s is None
-            or self.link_drop_streak_s.shape != (n_lifi, n_ues)
-        ):
-            self.link_drop_streak_s = np.where(inst_valid, 0.0, self.vho_persist_s)
-        else:
+        # Advance AP dwell clocks (Mechanism 3) and shared channel state (Mechanism 1)
+        if self.step_idx > 0:
             self.ap_dwell_elapsed_s += dt_ctrl
-            self.link_drop_streak_s = np.where(
-                inst_valid, 0.0, self.link_drop_streak_s + dt_ctrl
-            )
 
-        # Mechanism 1: Sliding-window smoothed SINR & conditioned full-capacity rate
-        smoothed_sinr_db, cond_smoothed_rate = self._update_sliding_window(
-            lifi_sinr_db, lifi_rate_full_mbps
+        inst_valid, smoothed_sinr_db, cond_smoothed_rate, eff_full_rate = (
+            self.associator.update_channel_state(
+                lifi_sinr_db, lifi_rate_full_mbps, step_idx=self.step_idx
+            )
         )
-        eff_full_rate = np.where(inst_valid, cond_smoothed_rate, 0.0)
 
         # Mechanism 3: Determine per-AP wake/sleep dwell-timer locks
         if self.step_idx == 0:
@@ -922,28 +1825,12 @@ class HysteresisSleepLBController(BaseSleepLBController):
             prev_ap = int(prev_assoc[u]) if self.step_idx > 0 else -2
 
             # Ride through transient drops on the current serving LiFi AP
-            if (
-                prev_ap >= 0
-                and prev_serving[prev_ap]
-                and not inst_valid[prev_ap, u]
-            ):
-                drop_s = float(self.link_drop_streak_s[prev_ap, u])
-                alt_active_lifi = bool(
-                    np.any(
-                        prev_serving
-                        & inst_valid[:, u]
-                        & (np.arange(n_lifi) != prev_ap)
-                    )
-                )
-                persist_thresh = (
-                    self.hho_persist_s if alt_active_lifi else self.vho_persist_s
-                )
-                if drop_s < persist_thresh - 1e-9:
-                    assoc[u] = prev_ap
-                    lifi_load[prev_ap] += 1
-                    ap_full_rate_sum[prev_ap] += cond_smoothed_rate[prev_ap, u]
-                    self.blockage_ridethrough_count += 1
-                    continue
+            if self.associator.should_ridethrough(u, prev_ap, prev_serving, inst_valid):
+                assoc[u] = prev_ap
+                lifi_load[prev_ap] += 1
+                ap_full_rate_sum[prev_ap] += cond_smoothed_rate[prev_ap, u]
+                self.blockage_ridethrough_count += 1
+                continue
 
             # Fall back to Wi-Fi only if no serving or wakeable LiFi AP is valid
             if not np.any(valid_avail_matrix[:, u]):
@@ -1075,35 +1962,18 @@ class HysteresisSleepLBController(BaseSleepLBController):
                                 chosen_lifi_rate = best_wake_rate
 
                 # Mechanism 4: Wi-Fi congestion-aware offload & return-VHO gate
-                proj_wifi_users = wifi_load + remaining_prev_wifi + 1
-                wifi_would_exceed_cap = proj_wifi_users > max_wifi_users
-                wifi_est = wifi_rate_single_mbps[u] / max(proj_wifi_users, 1)
-
-                if prev_ap == -1:
-                    if wifi_would_exceed_cap and chosen_lifi_ap >= 0:
-                        self.wifi_cap_enforced_count += 1
-                        final_choice = chosen_lifi_ap
-                    elif (
-                        chosen_lifi_ap >= 0
-                        and smoothed_sinr_db[chosen_lifi_ap, u] >= self.vho_return_sinr_db
-                        and chosen_lifi_rate > self.vho_return_margin * wifi_est
-                    ):
-                        final_choice = chosen_lifi_ap
-                    else:
-                        final_choice = -1
-                else:
-                    if chosen_lifi_ap >= 0:
-                        if (not wifi_would_exceed_cap) and (
-                            wifi_est
-                            > self.wifi_offload_penalty * self.ho_margin * chosen_lifi_rate
-                        ):
-                            final_choice = -1
-                        else:
-                            if wifi_would_exceed_cap and wifi_est > chosen_lifi_rate:
-                                self.wifi_cap_enforced_count += 1
-                            final_choice = chosen_lifi_ap
-                    else:
-                        final_choice = -1
+                final_choice, cap_inc = self.associator.choose_lifi_or_wifi(
+                    u=u,
+                    prev_ap=prev_ap,
+                    chosen_lifi_ap=chosen_lifi_ap,
+                    chosen_lifi_rate=chosen_lifi_rate,
+                    smoothed_sinr_db=smoothed_sinr_db,
+                    wifi_rate_single_mbps=wifi_rate_single_mbps,
+                    wifi_load=wifi_load,
+                    remaining_prev_wifi=remaining_prev_wifi,
+                )
+                if cap_inc:
+                    self.wifi_cap_enforced_count += cap_inc
 
                 assoc[u] = final_choice
                 if final_choice >= 0:
@@ -1466,7 +2336,55 @@ class TabularQLearningSleepLBController(BaseSleepLBController):
         self.r_est = np.zeros((self.NUM_STATES, self.NUM_ACTIONS), dtype=np.float64)
         self.v_next_avg = np.zeros(self.NUM_STATES, dtype=np.float64)
         self.v_next_cnt = np.zeros(self.NUM_STATES, dtype=np.int64)
+        self.associator = ProposedAssociator(
+            n_lifi_aps=self.n_lifi_aps,
+            sinr_threshold_db=self.sinr_threshold_db,
+            control_interval_s=self.control_interval_s,
+            sinr_window_steps=self.sinr_window_steps,
+            sinr_ewma_alpha=self.sinr_ewma_alpha,
+            sinr_clip_floor_db=self.sinr_clip_floor_db,
+            hho_persist_s=self.hho_persist_s,
+            vho_persist_s=self.vho_persist_s,
+            wifi_util_cap=self.wifi_util_cap,
+            ho_margin=self.ho_margin,
+            wifi_offload_penalty=self.wifi_offload_penalty,
+            vho_return_margin=self.vho_return_margin,
+            vho_return_sinr_db=self.vho_return_sinr_db,
+            order_by="inst_sinr",
+        )
         self.reset()
+
+    @property
+    def sinr_history(self) -> deque[np.ndarray]:
+        return self.associator.sinr_history
+
+    @property
+    def rate_history(self) -> deque[np.ndarray]:
+        return self.associator.rate_history
+
+    @property
+    def link_drop_streak_s(self) -> np.ndarray | None:
+        return self.associator.link_drop_streak_s
+
+    @link_drop_streak_s.setter
+    def link_drop_streak_s(self, value: np.ndarray | None) -> None:
+        self.associator.link_drop_streak_s = value
+
+    @property
+    def blockage_ridethrough_count(self) -> int:
+        return self.associator.blockage_ridethrough_count
+
+    @blockage_ridethrough_count.setter
+    def blockage_ridethrough_count(self, value: int) -> None:
+        self.associator.blockage_ridethrough_count = int(value)
+
+    @property
+    def wifi_cap_enforced_count(self) -> int:
+        return self.associator.wifi_cap_enforced_count
+
+    @wifi_cap_enforced_count.setter
+    def wifi_cap_enforced_count(self, value: int) -> None:
+        self.associator.wifi_cap_enforced_count = int(value)
 
     def reset(self) -> None:
         """
@@ -1474,9 +2392,7 @@ class TabularQLearningSleepLBController(BaseSleepLBController):
         trackers while preserving learned Q-table weights, visits, and epsilon.
         """
         self.step_idx = 0
-        self.sinr_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
-        self.rate_history: deque[np.ndarray] = deque(maxlen=self.sinr_window_steps)
-        self.link_drop_streak_s: np.ndarray | None = None
+        self.associator.reset()
         self.ap_idle_streak_s = np.zeros(self.n_lifi_aps, dtype=np.float64)
         self.ap_stepdown_streak_s = np.zeros(self.n_lifi_aps, dtype=np.float64)
         init_dwell = max(self.min_wake_dwell_s, self.min_sleep_dwell_s) + 1.0
@@ -1498,8 +2414,6 @@ class TabularQLearningSleepLBController(BaseSleepLBController):
         self.dwell_suppressed_sleep_count = 0
         self.dwell_suppressed_wake_count = 0
         self.sub_timer_flips_count = 0
-        self.blockage_ridethrough_count = 0
-        self.wifi_cap_enforced_count = 0
 
     def decay_epsilon(self) -> float:
         """Decay training exploration rate once per completed training episode."""
@@ -1768,21 +2682,16 @@ class TabularQLearningSleepLBController(BaseSleepLBController):
             or self.link_drop_streak_s is None
             or self.link_drop_streak_s.shape != (n_lifi, n_ues)
         ):
-            self.link_drop_streak_s = np.where(inst_valid, 0.0, self.vho_persist_s)
             self._obs_ue_ho_rem_s = np.zeros(n_ues, dtype=np.float64)
             self._obs_ap_wake_rem_s = np.zeros(n_lifi, dtype=np.float64)
         else:
             self.ap_dwell_elapsed_s += dt_ctrl
-            self.link_drop_streak_s = np.where(
-                inst_valid, 0.0, self.link_drop_streak_s + dt_ctrl
-            )
 
-        smoothed_sinr_db, cond_smoothed_rate = (
-            HysteresisSleepLBController._update_sliding_window(
-                self, lifi_sinr_db, lifi_rate_full_mbps
+        inst_valid, smoothed_sinr_db, cond_smoothed_rate, eff_full_rate = (
+            self.associator.update_channel_state(
+                lifi_sinr_db, lifi_rate_full_mbps, step_idx=self.step_idx
             )
         )
-        eff_full_rate = np.where(inst_valid, cond_smoothed_rate, 0.0)
 
         prev_serving = (
             (prev_ap_states >= SleepTier.REDUCED_CAP)
@@ -2042,128 +2951,18 @@ class TabularQLearningSleepLBController(BaseSleepLBController):
                 else:
                     ap_states[i] = greedy_action
 
-        # Step 5: Associate UEs on selected ap_states with blockage ride-through + Wi-Fi cap
-        cap_factors = power_model.get_capacity_factors(ap_states)
-        serving_mask = cap_factors > 0.0
-        max_wifi_users = max(1, int(np.floor(self.wifi_util_cap * 4.0 + 1e-9)))
-
-        assoc = np.full(n_ues, -1, dtype=int)
-        lifi_load = np.zeros(n_lifi, dtype=int)
-        wifi_load = 0
-        checks = n_lifi
-
-        pending_ues: list[int] = []
-        for u in range(n_ues):
-            prev_ap = int(prev_assoc[u]) if self.step_idx > 0 else -2
-
-            # Blockage-persistence ride-through on active previous serving AP
-            if (
-                prev_ap >= 0
-                and serving_mask[prev_ap]
-                and not inst_valid[prev_ap, u]
-            ):
-                drop_s = float(self.link_drop_streak_s[prev_ap, u])
-                alt_serving = bool(
-                    np.any(
-                        serving_mask
-                        & inst_valid[:, u]
-                        & (np.arange(n_lifi) != prev_ap)
-                    )
-                )
-                persist_thresh = (
-                    self.hho_persist_s if alt_serving else self.vho_persist_s
-                )
-                if drop_s < persist_thresh - 1e-9:
-                    assoc[u] = prev_ap
-                    lifi_load[prev_ap] += 1
-                    self.blockage_ridethrough_count += 1
-                    continue
-
-            if not np.any(serving_mask & inst_valid[:, u]):
-                assoc[u] = -1
-                wifi_load += 1
-            else:
-                pending_ues.append(u)
-
-        if pending_ues:
-            pend_arr = np.array(pending_ues, dtype=int)
-            valid_mat = serving_mask[:, None] & inst_valid
-            best_sinr_pend = np.max(
-                np.where(valid_mat[:, pend_arr], lifi_sinr_db[:, pend_arr], -np.inf),
-                axis=0,
-            )
-            ordered_pending = pend_arr[np.argsort(-best_sinr_pend)]
-
-            remaining_prev_wifi = int(
-                np.sum((prev_assoc[ordered_pending] == -1) if self.step_idx > 0 else 0)
-            )
-
-            for u in ordered_pending:
-                prev_ap = int(prev_assoc[u]) if self.step_idx > 0 else -2
-                if prev_ap == -1:
-                    remaining_prev_wifi = max(0, remaining_prev_wifi - 1)
-
-                valid_aps = np.where(serving_mask & inst_valid[:, u])[0]
-                checks += int(len(valid_aps))
-
-                best_ap = -1
-                best_rate = -1.0
-                for ap_idx in valid_aps:
-                    est = (
-                        cap_factors[ap_idx]
-                        * eff_full_rate[ap_idx, u]
-                        / (lifi_load[ap_idx] + 1)
-                    )
-                    if est > best_rate:
-                        best_rate = est
-                        best_ap = int(ap_idx)
-
-                # Apply HHO margin when prev_ap is still valid and serving
-                if prev_ap >= 0 and prev_ap in valid_aps:
-                    stay_rate = (
-                        cap_factors[prev_ap]
-                        * eff_full_rate[prev_ap, u]
-                        / (lifi_load[prev_ap] + 1)
-                    )
-                    if best_ap != prev_ap and best_rate <= self.ho_margin * stay_rate:
-                        best_ap = prev_ap
-                        best_rate = stay_rate
-
-                # Wi-Fi congestion-aware offload & return-VHO hysteresis
-                proj_wifi_users = wifi_load + remaining_prev_wifi + 1
-                wifi_would_exceed_cap = proj_wifi_users > max_wifi_users
-                wifi_est = wifi_rate_single_mbps[u] / max(proj_wifi_users, 1)
-
-                if prev_ap == -1:
-                    if wifi_would_exceed_cap and best_ap >= 0:
-                        self.wifi_cap_enforced_count += 1
-                        final_choice = best_ap
-                    elif (
-                        best_ap >= 0
-                        and smoothed_sinr_db[best_ap, u] >= self.vho_return_sinr_db
-                        and best_rate > self.vho_return_margin * wifi_est
-                    ):
-                        final_choice = best_ap
-                    else:
-                        final_choice = -1
-                else:
-                    if best_ap >= 0:
-                        if (not wifi_would_exceed_cap) and (
-                            wifi_est > self.wifi_offload_penalty * self.ho_margin * best_rate
-                        ):
-                            final_choice = -1
-                        else:
-                            if wifi_would_exceed_cap and wifi_est > best_rate:
-                                self.wifi_cap_enforced_count += 1
-                            final_choice = best_ap
-                    else:
-                        final_choice = -1
-
-                assoc[u] = final_choice
-                if final_choice >= 0:
-                    lifi_load[final_choice] += 1
-                else:
-                    wifi_load += 1
+        # Step 5: Associate UEs on selected ap_states via shared ProposedAssociator
+        assoc, checks, _ = self.associator.associate(
+            lifi_sinr_db=lifi_sinr_db,
+            eff_full_rate=eff_full_rate,
+            smoothed_sinr_db=smoothed_sinr_db,
+            inst_valid=inst_valid,
+            wifi_rate_single_mbps=wifi_rate_single_mbps,
+            ap_states=ap_states,
+            prev_assoc=prev_assoc,
+            power_model=power_model,
+            step_idx=self.step_idx,
+        )
 
         # Step 6: Update dwell timers & transition history buffers
         if self.step_idx > 0:
@@ -2234,17 +3033,95 @@ def get_week4_all_controllers(
     """
     Return all 6 Week 4 controllers:
     4 Week 3 baselines + Proposed-Hyst + Proposed-QL (frozen eval mode).
+    Raises FileNotFoundError if the required frozen Q-table file is missing.
     """
     target_path = config.QL_QTABLE_PATH if qtable_path is None else qtable_path
-    load_path = target_path if os.path.exists(target_path) else None
+    if not os.path.exists(target_path):
+        raise FileNotFoundError(
+            f"Required frozen Q-table not found: '{target_path}'. "
+            "Refusing to fall back silently to an all-zero Q-table."
+        )
     return get_week4_controllers(n_lifi_aps=n_lifi_aps, seed=seed) + [
         TabularQLearningSleepLBController(
             n_lifi_aps=n_lifi_aps,
             training=False,
             epsilon=0.0,
-            qtable_path=load_path,
+            qtable_path=target_path,
             seed=seed,
         )
+    ]
+
+
+def get_week6_hardened_controllers(
+    n_lifi_aps: int = 16,
+    seed: int = 42,
+    qtable_path: str | None = None,
+) -> list[BaseSleepLBController]:
+    """
+    Return the exact 10-controller Week 6 hardened evaluation roster:
+      1. Always-On
+      2. Always-On (+Prop. Assoc)
+      3. Random-Sleep
+      4. Blockage-Blind (half-cap)
+      5. Blockage-Blind (full-cap)
+      6. Blockage-Blind (full-cap, +Prop. Assoc)
+      7. Greedy-EE
+      8. Greedy-EE (+Prop. Assoc + Guards)
+      9. Proposed-Hyst
+     10. Proposed-QL
+    Raises FileNotFoundError if the required frozen Q-table file is missing.
+    """
+    target_path = config.QL_QTABLE_PATH if qtable_path is None else qtable_path
+    if not os.path.exists(target_path):
+        raise FileNotFoundError(
+            f"Required frozen Q-table not found: '{target_path}'. "
+            "Refusing to fall back silently to an all-zero Q-table."
+        )
+    return [
+        AlwaysOnBaseline(n_lifi_aps=n_lifi_aps),
+        AlwaysOnBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc=True,
+            name="Always-On (+Prop. Assoc)",
+        ),
+        RandomSleepBaseline(n_lifi_aps=n_lifi_aps, seed=seed),
+        BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=True,
+            use_proposed_assoc=False,
+            name="Blockage-Blind (half-cap)",
+        ),
+        BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=False,
+            use_proposed_assoc=False,
+            name="Blockage-Blind (full-cap)",
+        ),
+        BlockageBlindTrafficBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_reduced_cap=False,
+            use_proposed_assoc=True,
+            name="Blockage-Blind (full-cap, +Prop. Assoc)",
+        ),
+        GreedyEEBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc_and_guards=False,
+            name="Greedy-EE",
+        ),
+        GreedyEEBaseline(
+            n_lifi_aps=n_lifi_aps,
+            use_proposed_assoc_and_guards=True,
+            name="Greedy-EE (+Prop. Assoc + Guards)",
+        ),
+        HysteresisSleepLBController(n_lifi_aps=n_lifi_aps),
+        TabularQLearningSleepLBController(
+            n_lifi_aps=n_lifi_aps,
+            training=False,
+            epsilon=0.0,
+            qtable_path=target_path,
+            use_dwell_guard=True,
+            seed=seed,
+        ),
     ]
 
 

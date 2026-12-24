@@ -27,12 +27,25 @@ import run_experiments
 
 
 def test_seed_partition_guard() -> None:
-    """Validate unseen Week 6 seed partition against forbidden Week 3-5 sets and duplicates."""
+    """Validate unseen Week 6 seed partition against forbidden sets, duplicates, and partition ranges."""
     assert run_experiments.validate_seeds([200, 214]) == [200, 214]
+    assert run_experiments.validate_seeds([200, 214], partition="dev") == [200, 214]
+    assert run_experiments.validate_seeds([299], partition="smoke") == [299]
+    assert run_experiments.validate_seeds([300, 314], partition="test") == [300, 314]
 
     for bad_seeds in ([7], [10], [14], [100], [189], [200, 200]):
         with pytest.raises(ValueError):
             run_experiments.validate_seeds(bad_seeds)
+
+    # Cross-partition range violations must raise ValueError
+    with pytest.raises(ValueError):
+        run_experiments.validate_seeds([299], partition="dev")
+    with pytest.raises(ValueError):
+        run_experiments.validate_seeds([300], partition="dev")
+    with pytest.raises(ValueError):
+        run_experiments.validate_seeds([200], partition="smoke")
+    with pytest.raises(ValueError):
+        run_experiments.validate_seeds([299], partition="test")
 
 
 def test_student_t_ci95_math() -> None:
@@ -71,6 +84,8 @@ def smoke_lighting_run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ob
     base_argv = [
         "--sweep", "lighting",
         "--seeds", "1",
+        "--seed-start", "299",
+        "--partition", "smoke",
         "--duration", "2.0",
         "--workers", "1",
         "--out-dir", str(out_dir),
@@ -95,7 +110,9 @@ def test_smoke_lighting_and_qtable_invariance(smoke_lighting_run: dict[str, obje
     assert isinstance(out_dir, Path)
     assert isinstance(result, dict)
 
-    assert result["sweeps"]["lighting"]["executed_episodes"] == 18
+    expected_rows = 3 * len(run_experiments.CONTROLLERS)  # 3 lighting x 10 controllers = 30
+    assert expected_rows == 30
+    assert result["sweeps"]["lighting"]["executed_episodes"] == expected_rows
 
     raw_path = out_dir / "raw" / "week6_lighting_raw.csv"
     summary_path = out_dir / "summary" / "week6_lighting_summary.csv"
@@ -104,27 +121,29 @@ def test_smoke_lighting_and_qtable_invariance(smoke_lighting_run: dict[str, obje
     assert summary_path.is_file()
     assert manifest_path.is_file()
 
-    # Check raw CSV: 18 rows (3 lighting modes x 6 controllers), 0 NaNs, sub_timer_flips == 0
+    # Check raw CSV: 27 rows (3 lighting modes x 9 controllers), 0 NaNs, sub_timer_flips == 0
     with raw_path.open("r", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         assert reader.fieldnames == run_experiments.RAW_COLUMNS
         raw_rows = list(reader)
 
-    assert len(raw_rows) == 18
+    assert len(raw_rows) == expected_rows
     for row in raw_rows:
         for col in ["speed_mps", "duration_s"] + run_experiments.NUMERIC_METRICS:
             val = float(row[col])
             assert np.isfinite(val), f"Non-finite value in raw CSV column {col}: {val}"
-        if row["controller"] in ("Proposed-Hyst", "Proposed-QL"):
+        if row["controller"] in run_experiments.GUARDED_CONTROLLERS:
             assert int(round(float(row["sub_timer_flips"]))) == 0
+        cause_sum = sum(float(row[c]) for c in run_experiments.OUTAGE_CAUSE_COLS)
+        assert abs(cause_sum - float(row["outage_pct"])) < 1e-6
 
-    # Check summary CSV: 18 rows, 0 NaNs
+    # Check summary CSV: 27 rows, 0 NaNs
     with summary_path.open("r", newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         assert reader.fieldnames == run_experiments.SUMMARY_COLUMNS
         summary_rows = list(reader)
 
-    assert len(summary_rows) == 18
+    assert len(summary_rows) == expected_rows
     for row in summary_rows:
         assert int(row["n_seeds"]) == 1
         for m in run_experiments.NUMERIC_METRICS:
@@ -134,8 +153,8 @@ def test_smoke_lighting_and_qtable_invariance(smoke_lighting_run: dict[str, obje
 
     # Verify manifest and bit-exact Q-table invariance on disk
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert manifest["sweeps"]["lighting"]["raw_rows"] == 18
-    assert manifest["sweeps"]["lighting"]["summary_rows"] == 18
+    assert manifest["sweeps"]["lighting"]["raw_rows"] == expected_rows
+    assert manifest["sweeps"]["lighting"]["summary_rows"] == expected_rows
     assert manifest["sweeps"]["lighting"]["nan_count"] == 0
     assert manifest["sweeps"]["lighting"]["max_proposed_sub_timer_flips"] == 0
     assert manifest["sweeps"]["lighting"]["qtable_invariant"] is True
@@ -167,4 +186,4 @@ def test_resume_skips_completed_jobs(
 
     with raw_path.open("r", newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
-    assert len(rows) == 18
+    assert len(rows) == 30

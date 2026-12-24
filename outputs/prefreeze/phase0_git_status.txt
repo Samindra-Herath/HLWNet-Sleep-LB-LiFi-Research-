@@ -1,0 +1,34 @@
+# Phase 0 Pre-Freeze Git Status Snapshot
+# Base commit: 49c229d (tag: v0.6-week6-results)
+# Generated prior to Phase 0 commit (week6-prefreeze: phase0 — BB+PA comparator (pre-fix snapshot))
+
+ M algorithms.py
+ M run_experiments.py
+ M tests/test_week6_runner.py
+?? analyze_week6_stats.py
+?? capture_golden.py
+?? outputs/golden/pre_refactor.json
+?? outputs/week6_dev/diagnostics/diag_stationary_ho.csv
+?? outputs/week6_dev/diagnostics/diag_stationary_ho_raw.csv
+?? outputs/week6_dev/diagnostics/diag_switching_cost.csv
+?? outputs/week6_dev/diagnostics/diag_switching_cost_raw.csv
+?? outputs/week6_dev/diagnostics/diagnostics_manifest.json
+?? outputs/week6_dev/raw/week6_blockage_raw.csv
+?? outputs/week6_dev/raw/week6_density_raw.csv
+?? outputs/week6_dev/raw/week6_lighting_raw.csv
+?? outputs/week6_dev/raw/week6_mobility_mode_raw.csv
+?? outputs/week6_dev/raw/week6_mobility_orient_raw.csv
+?? outputs/week6_dev/stats/comparator_selection.csv
+?? outputs/week6_dev/stats/mechanism_attribution.csv
+?? outputs/week6_dev/stats/paired_primary_ee.csv
+?? outputs/week6_dev/stats/paired_secondary_metrics.csv
+?? outputs/week6_dev/stats/tost_hyst_vs_ql.csv
+?? outputs/week6_dev/stats/week6_verified_claims.md
+?? outputs/week6_dev/summary/week6_blockage_summary.csv
+?? outputs/week6_dev/summary/week6_density_summary.csv
+?? outputs/week6_dev/summary/week6_lighting_summary.csv
+?? outputs/week6_dev/summary/week6_mobility_mode_summary.csv
+?? outputs/week6_dev/summary/week6_mobility_orient_summary.csv
+?? outputs/week6_dev/week6_run_manifest.json
+?? run_week6_diagnostics.py
+?? tests/test_week6_hardening.py
