@@ -1,0 +1,86 @@
+{
+  "schema_version": "week6_freeze_manifest_v1",
+  "target_tag": "v0.6.1-code-frozen",
+  "pre_freeze_code_commit": "0a020602d935c7b27c3236a2453bd884d5c9beac",
+  "v0_5_week5_locked_ancestor": true,
+  "primary_controller": "Proposed-Hyst",
+  "gate1_decision": "Option A (Proposed-Hyst unchanged; locked Week 5 parallel max(T_ho, T_wake) stacking retained; power_model.py untouched)",
+  "test_seeds_partition": "300-314",
+  "test_seeds_executed": false,
+  "dedup_mapping_sha256": "b91b2b4c9cba76e4371ed1d1ef608024c2a0a46dfd7e5607adabba41206b3d09",
+  "primary_holm_family_M": 216,
+  "file_sha256": {
+    "config.py": "7d17b08be9b6b92c0ee118f587ad228c86844d9c1ed608aa730f2f1b11da0ce5",
+    "channel.py": "4f2c072b4d80137f2293e3960147134e23f49bcab966e46cadab1170349f0cd4",
+    "mobility.py": "51480cdae723c433cfcb6236971656c04396103363e6e85c708f1f70c214bfab",
+    "impairments.py": "62d0684ba7c09d475b91a2a8ea4455f976cfe298c3cb440a9d29127898c2e3a5",
+    "power_model.py": "34aadf6a9dad4e5919d266c23623e5aa5ac2871be9719ebd46e482bcf3b94d25",
+    "metrics.py": "1f021cb626b18eb27c072613e39d758edd0217b10c79da260b09eea5083dcfa8",
+    "algorithms.py": "2878e28ca41f06cd3bb16147526095364e11bf6a7b742bee45f44ccbc48e5800",
+    "run_experiments.py": "85f294c4cb84a00464c1e6f64a35c12b2a40eef50eb9f25e66eacfd71c6d9c37",
+    "run_week6_diagnostics.py": "ef3468f7702443167c02476e052d02c73d4db3be1d30eb903e8ed447154b5090",
+    "analyze_week6_stats.py": "0164d40734b08e546b582fdede8ce55aa7522505b1219fcbcadd5b2d3165f2de",
+    "plot_week6_figures.py": "4a71acb888c0a6754e7a2f98e9070459093283b8300b62b444c96ea060d39a83",
+    "PREREGISTRATION_WEEK6.md": "97b0fdfe7bcdad392b9d6960205d2e2cadf8b6763bcf84085b188fca4243952d",
+    "outputs/qtable_week4.npy": "d7fec7d701dbeb6d8aace741c25881b4543fed02e7d15c180217e26906b6045d",
+    "tests/test_week5_validation.py": "9c05a52a3519897fc7894ea35eee5e83bb5e947c34f4b825552b9adac3240cc2",
+    "tests/test_week6_runner.py": "0da94df48053e8c6fdda6d2f7e7f53a3fbed625f457dde8e538fd99951d4ec84",
+    "tests/test_week6_hardening.py": "3a258c18f6c90ae982a536b28c48ace4d99ed6529920e256f16bb134e6c03d50",
+    "tests/test_wake_latency.py": "3ef7be7d9f3c5ce7068c353b6b2c0f82aae7748e74bdf90fd0f7b0624fa7a8b0"
+  },
+  "dev_manifests": {
+    "week6_run_manifest": {
+      "git_commit": "0a02060",
+      "source_tree_clean": true,
+      "locked_files_clean": true,
+      "seeds": [
+        200,
+        201,
+        202,
+        203,
+        204,
+        205,
+        206,
+        207,
+        208,
+        209,
+        210,
+        211,
+        212,
+        213,
+        214
+      ],
+      "total_raw_rows": 4650,
+      "max_proposed_sub_timer_flips": 0,
+      "total_nan_count": 0
+    },
+    "diagnostics_manifest": {
+      "git_commit": "0a02060",
+      "source_tree_clean": true,
+      "locked_files_clean": true,
+      "diag_stationary_rows": 10,
+      "diag_switching_cost_rows": 84
+    }
+  },
+  "seed299_smoke_check": {
+    "seed": 299,
+    "duration_s": 30.0,
+    "controllers": 10,
+    "sweeps": 5,
+    "raw_rows": 310,
+    "unique_points": 27,
+    "nan_count": 0,
+    "max_proposed_sub_timer_flips": 0,
+    "max_outage_cause_err": 1e-08,
+    "qtable_invariant": true,
+    "stats_and_figures_passed": true,
+    "temp_dir_cleaned": true
+  },
+  "environment": {
+    "python": "3.11.9",
+    "numpy": "2.4.6",
+    "scipy": "1.17.1",
+    "matplotlib": "3.11.2",
+    "pytest": "9.2.0"
+  }
+}

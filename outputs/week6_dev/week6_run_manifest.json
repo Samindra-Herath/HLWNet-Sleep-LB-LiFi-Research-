@@ -1,11 +1,11 @@
 {
   "schema_version": "week6_hardened_v2",
-  "git_commit": "49c229d",
-  "git_tag": "v0.6-week6-results",
-  "git_tag_annotated": true,
+  "git_commit": "0a02060",
+  "git_tag": "",
+  "git_tag_annotated": false,
   "v0_5_week5_locked_ancestor": true,
   "locked_files_clean": true,
-  "source_tree_clean": false,
+  "source_tree_clean": true,
   "qtable_sha256": "d7fec7d701dbeb6d8aace741c25881b4543fed02e7d15c180217e26906b6045d",
   "python_version": "3.11.9",
   "numpy_version": "2.4.6",
@@ -49,7 +49,7 @@
       "max_proposed_sub_timer_flips": 0,
       "max_outage_cause_err": 1e-08,
       "qtable_invariant": true,
-      "wall_clock_s": 26.633
+      "wall_clock_s": 0.098
     },
     "blockage": {
       "raw_rows": 750,
@@ -58,7 +58,7 @@
       "max_proposed_sub_timer_flips": 0,
       "max_outage_cause_err": 1e-08,
       "qtable_invariant": true,
-      "wall_clock_s": 32.963
+      "wall_clock_s": 0.166
     },
     "mobility_orient": {
       "raw_rows": 1200,
@@ -67,7 +67,7 @@
       "max_proposed_sub_timer_flips": 0,
       "max_outage_cause_err": 1e-08,
       "qtable_invariant": true,
-      "wall_clock_s": 52.311
+      "wall_clock_s": 0.26
     },
     "mobility_mode": {
       "raw_rows": 450,
@@ -76,7 +76,7 @@
       "max_proposed_sub_timer_flips": 0,
       "max_outage_cause_err": 1e-08,
       "qtable_invariant": true,
-      "wall_clock_s": 14.896
+      "wall_clock_s": 0.105
     },
     "density": {
       "raw_rows": 1800,
@@ -85,7 +85,7 @@
       "max_proposed_sub_timer_flips": 0,
       "max_outage_cause_err": 2e-08,
       "qtable_invariant": true,
-      "wall_clock_s": 84.114
+      "wall_clock_s": 0.423
     }
   }
 }

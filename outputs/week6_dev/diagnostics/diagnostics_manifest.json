@@ -1,7 +1,7 @@
 {
-  "git_commit": "b0be76b",
+  "git_commit": "0a02060",
   "git_tag": "",
-  "source_tree_clean": false,
+  "source_tree_clean": true,
   "locked_files_clean": true,
   "partition": "dev",
   "seeds": [
@@ -22,5 +22,6 @@
     214
   ],
   "duration_s": 30.0,
+  "diag_stationary_rows": 10,
   "diag_switching_cost_rows": 84
 }
