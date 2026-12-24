@@ -1,0 +1,21 @@
+\begin{table}[!t]
+\centering
+\caption{Scale-Invariant Comparator Ranking vs.\ \texttt{Proposed-Hyst} Across All 27 Unique Points (Test Seeds 300--314)}
+\label{tab:ranking}
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\setlength{\tabcolsep}{2.0pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Comparator} & \textbf{Mean (\%)} & \textbf{Med. (\%)} & \textbf{Min--Max (\%)} & \textbf{Hyst$>$C} \\
+\midrule
+BB (full-cap, +PA) & \textminus14.50\% & \textminus14.21\% & \textminus29.48\% to \textminus4.20\% & 0/27 \\
+BB (full-cap) & \textminus8.48\% & \textminus8.10\% & \textminus31.08\% to +0.65\% & 2/27 \\
+Greedy-EE & \textminus6.18\% & \textminus5.78\% & \textminus28.54\% to +5.86\% & 8/27 \\
+Greedy-EE (+PA+G) & +4.81\% & +4.49\% & +0.89\% to +10.61\% & 27/27 \\
+Always-On (+PA) & +31.54\% & +31.57\% & +2.15\% to +113.39\% & 27/27 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

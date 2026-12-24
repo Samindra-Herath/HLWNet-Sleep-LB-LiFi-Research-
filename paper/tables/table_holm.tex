@@ -1,0 +1,24 @@
+\begin{table*}[!t]
+\centering
+\caption{Combined Pre-Registered Primary Holm-Bonferroni Family ($M = 216$ One-Sided Paired Student-$t$ Tests, $\alpha = 0.05$, Test Seeds 300--314)}
+\label{tab:holm}
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}cllccccl@{}}
+\toprule
+\textbf{ID} & \textbf{Comparison ($A$ vs.\ $B$)} & \textbf{Metric ($H_1$)} & \textbf{Holm Pass} & \textbf{Thresh.} & \textbf{Status} & \textbf{Wilcoxon} & \textbf{Paired Diff. Range ($A - B$)} \\
+\midrule
+\textbf{P1} & Proposed-Hyst vs.\ Always-On (+PA) & EE (Mb/J) ($\Delta > 0$) & 27/27 & $\ge$27/27 & \textbf{MET} & 27/27 & +0.13 to +6.37 Mb/J (+2.2\% to +113.4\%) \\
+\textbf{P2} & Proposed-Hyst vs.\ Always-On (+PA) & Outage (\%) ($\Delta < +2.0$ pp) & 27/27 & $\ge$25/27 & \textbf{MET} & 27/27 & \textminus1.02 to +0.98 pp (\textminus2.9\% to +3.5\%) \\
+\textbf{P3} & Proposed-Hyst vs.\ BB (full-cap, +PA) & Flips (/min) ($\Delta < 0$) & 27/27 & $\ge$27/27 & \textbf{MET} & 27/27 & \textminus572.1 to \textminus118.3 /min (\textminus75.5\% to \textminus44.2\%) \\
+\textbf{P4} & Proposed-Hyst vs.\ Greedy-EE (+PA+G) & EE (Mb/J) ($\Delta > 0$) & 24/27 & $\ge$24/27 & \textbf{MET} & 24/27 & +0.05 to +1.38 Mb/J (+0.9\% to +10.6\%) \\
+\textbf{P5} & Proposed-Hyst vs.\ Greedy-EE (+PA+G) & Flips (/min) ($\Delta < 0$) & 27/27 & $\ge$27/27 & \textbf{MET} & 27/27 & \textminus203.6 to \textminus88.9 /min (\textminus71.6\% to \textminus37.3\%) \\
+\textbf{P6} & Proposed-Hyst vs.\ Greedy-EE (+PA+G) & Outage (\%) ($\Delta < +2.0$ pp) & 20/27 & $\ge$24/27 & \textbf{NOT MET} & 19/27 & \textminus0.60 to +1.30 pp (\textminus1.9\% to +3.7\%) \\
+\textbf{P7} & Always-On (+PA) vs.\ Always-On & Outage (\%) ($\Delta < 0$) & 25/27 & $\ge$25/27 & \textbf{MET} & 25/27 & \textminus9.00 to +1.90 pp (\textminus24.6\% to +3.3\%) \\
+\textbf{P8} & Always-On (+PA) vs.\ Always-On & HO (/s) ($\Delta < 0$) & 27/27 & $\ge$27/27 & \textbf{MET} & 27/27 & \textminus15.93 to \textminus2.72 /s (\textminus50.2\% to \textminus25.1\%) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}

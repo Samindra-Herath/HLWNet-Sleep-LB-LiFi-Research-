@@ -1,0 +1,30 @@
+\begin{table*}[!t]
+\centering
+\caption{Independent CRN Paired-Delta Spot-Check Recomputed Directly from Raw Test Seeds 300--314 ($df=14$, Matching \texttt{primary\_holm\_M216.csv} and \texttt{secondary\_tost.csv} to $<10^{-8}$)}
+\label{tab:paired_check}
+\scriptsize
+\renewcommand{\arraystretch}{0.90}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllrrrc@{}}
+\toprule
+\textbf{Test} & \textbf{Point} & \textbf{Metric / Margin} & \textbf{Mean $\Delta$ (2-Sided 95\% CI)} & \textbf{$t$ Stat.} & \textbf{Recomp.\ $p$} & \textbf{CSV $p$} & \textbf{Match} \\
+\midrule
+\textbf{P1} & \texttt{lighting/daylight} & EE (Mb/J) & +4.245 [+4.014, +4.477] & 39.38 & $4.83\times 10^{-16}$ & $4.83\times 10^{-16}$ & Exact \\
+\textbf{P2} & \texttt{lighting/daylight} & Outage (\%) ($+2.0$ pp NI) & \textminus0.465 [\textminus1.106, +0.175] & \textminus8.25 & $4.75\times 10^{-7}$ & $4.75\times 10^{-7}$ & Exact \\
+\textbf{P3} & \texttt{lighting/daylight} & Flips (/min) & \textminus227.867 [\textminus242.377, \textminus213.356] & \textminus33.68 & $4.21\times 10^{-15}$ & $4.21\times 10^{-15}$ & Exact \\
+\textbf{P4} & \texttt{lighting/daylight} & EE (Mb/J) & +0.642 [+0.355, +0.929] & 4.80 & $1.40\times 10^{-4}$ & $1.40\times 10^{-4}$ & Exact \\
+\textbf{P4} & \texttt{blockage/severe} & EE (Mb/J) & +0.205 [+0.039, +0.372] & 2.64 & 0.0097 & 0.0097 & Exact \\
+\textbf{P5} & \texttt{lighting/daylight} & Flips (/min) & \textminus140.933 [\textminus148.061, \textminus133.806] & \textminus42.41 & $1.72\times 10^{-16}$ & $1.72\times 10^{-16}$ & Exact \\
+\textbf{P6} & \texttt{lighting/daylight} & Outage (\%) ($+2.0$ pp NI) & +0.607 [\textminus0.395, +1.609] & \textminus2.98 & 0.0049 & 0.0049 & Exact \\
+\textbf{P6} & \texttt{lighting/nighttime} & Outage (\%) ($+2.0$ pp NI) & \textminus0.605 [\textminus1.537, +0.327] & \textminus5.99 & $1.64\times 10^{-5}$ & $1.64\times 10^{-5}$ & Exact \\
+\textbf{P7} & \texttt{lighting/daylight} & Outage (\%) & \textminus7.686 [\textminus8.718, \textminus6.655] & \textminus15.98 & $1.10\times 10^{-10}$ & $1.10\times 10^{-10}$ & Exact \\
+\textbf{P7} & \texttt{mobility\_orient/fixed\_5.0mps} & Outage (\%) & +1.899 [+0.939, +2.859] & 4.24 & 0.9996 & 0.9996 & Exact \\
+\textbf{P8} & \texttt{lighting/daylight} & HO (/s) & \textminus5.942 [\textminus6.335, \textminus5.550] & \textminus32.48 & $6.96\times 10^{-15}$ & $6.96\times 10^{-15}$ & Exact \\
+\midrule
+\textbf{TOST} & \texttt{lighting/daylight} & Rel.\ EE ($\pm 3.0\%$) & \textminus0.85\% [\textminus2.09\%, +0.39\%] (90\%) & 3.06 & 0.0042 & 0.0042 & Exact \\
+\textbf{TOST} & \texttt{mobility\_orient/fixed\_5.0mps} & Rel.\ EE ($\pm 3.0\%$) & \textminus0.36\% [\textminus2.91\%, +2.18\%] (90\%) & 1.83 & 0.0446 & 0.0446 & Exact \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}

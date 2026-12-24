@@ -1,0 +1,347 @@
+\documentclass[journal]{IEEEtran}
+
+% Authentic IEEE Times metrics via reproducible TeX Live OpenType TeX Gyre Termes / Cursor
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[
+  Extension = .otf,
+  UprightFont = *-regular,
+  BoldFont = *-bold,
+  ItalicFont = *-italic,
+  BoldItalicFont = *-bolditalic,
+]
+\setsansfont{texgyreheros}[
+  Extension = .otf,
+  UprightFont = *-regular,
+  BoldFont = *-bold,
+  ItalicFont = *-italic,
+  BoldItalicFont = *-bolditalic,
+]
+\setmonofont{texgyrecursor}[
+  Extension = .otf,
+  UprightFont = *-regular,
+  BoldFont = *-bold,
+  ItalicFont = *-italic,
+  BoldItalicFont = *-bolditalic,
+  Scale = 0.82,
+]
+
+\usepackage{amsmath,amssymb}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{textcomp}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+% Ensure crisp vector minus sign matching math font under XeTeX/Tectonic
+\renewcommand{\textminus}{\ensuremath{-}}
+
+% Tight, publication-clean float & list spacing to fit <= 10 journal pages with all 6 figs & 9 tables
+\setlength{\textfloatsep}{4.5pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{5.5pt plus 1.5pt minus 1.5pt}
+\setlength{\floatsep}{4pt plus 1pt minus 1pt}
+\setlength{\dblfloatsep}{4.5pt plus 1pt minus 1pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{0pt}
+\renewcommand{\IEEEbibitemsep}{0pt plus 0.2pt}
+
+\begin{document}
+
+\title{Stability-Constrained AP-Sleep Load Balancing for Orientation- and Blockage-Prone Hybrid LiFi/Wi-Fi Networks: A Pre-Registered Empirical Study}
+
+\author{Samindra~Herath%
+\thanks{Samindra Herath is an undergraduate researcher (BICT) in the Faculty of Computing and Technology, University of Kelaniya, Sri Lanka.}%
+% TODO: add email, ORCID, and supervisor/co-author(s) before submission
+}
+
+\maketitle
+
+\begin{abstract}
+Hybrid LiFi/Wi-Fi networks (HLWNets) pair dense optical capacity with RF coverage, yet aggressive access-point (AP) sleeping under random 3D device tilt and transient human blockage induces rapid state cycling, handover blackouts, and misleading energy claims when LED illumination power is ignored. We report a pre-registered, seed-blinded empirical study of stability-constrained AP-sleep load balancing across $27$ unique physical operating points (locked test seeds $300$--$314$, $n=15$ CRN seeds, $30\text{ s}$ episodes) in a $10\times 10\text{ m}$ indoor HLWNet ($16$ LiFi APs, FR=4, plus $1$ Wi-Fi AP) with decoupled LED illumination bias and $4$-tier communication sleep states. We evaluate an $\mathcal{O}(NU)$ hysteresis controller (\texttt{Proposed-Hyst}) and shared association engine (\texttt{ProposedAssociator}) against nine vanilla and deconfounded baselines plus a frozen $243$-state tabular Q-learning ablation (\texttt{Proposed-QL}). Across a combined Holm-Bonferroni family ($M=216$, $\alpha=0.05$), $7/8$ primary hypotheses are met while outage non-inferiority versus guarded \texttt{Greedy-EE (+PA+G)} (\texttt{P6}) is \textbf{NOT MET} ($20/27$ vs.\ $\ge 24/27$). Relative to \texttt{Always-On (+PA)}, \texttt{Proposed-Hyst} raises energy efficiency (EE) on $27/27$ points ($+2.15\%$ to $+113.39\%$, mean $+31.54\%$) with $+2.0\text{ pp}$ outage non-inferiority ($27/27$). Against same-association unguarded \texttt{BB (full-cap, +PA)}, \texttt{Proposed-Hyst} cuts AP flips by $44.2\%$--$75.5\%$ ($168.4$ vs.\ $396.3\text{ flips/min}$ nominal Daylight), whereas \texttt{BB (full-cap, +PA)} wins all $27/27$ points on raw $1\times$ EE ($-4.20\%$ to $-29.48\%$, mean $-14.50\%$), outage ($+0.26$ to $+2.52\text{ pp}$ lower), and P5 throughput ($0.42$ to $9.12\text{ Mbps}$ higher). Pure EE break-even requires $k^*=49.19\times$ (Daylight) and $73.08\times$ (Nighttime) nominal transition energy, and \texttt{Proposed-QL} achieves $\pm 3.0\%$ TOST EE equivalence to \texttt{Proposed-Hyst} ($27/27$).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Hybrid LiFi/Wi-Fi networks, access-point sleep control, load balancing, device orientation, optical blockage, pre-registered evaluation, Holm-Bonferroni testing.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:intro}
+
+Hybrid LiFi/Wi-Fi networks (HLWNets) pair dense, interference-confined optical attocells with an umbrella Wi-Fi access point (AP) to deliver high indoor capacity alongside ubiquitous RF fallback~\cite{wu2019jocn,wu2020tcom,wu2021comst}. On tight ceiling grids (e.g., $16$ LiFi APs in a $10\times 10\text{ m}$ room), keeping all optical communication front-ends continuously active wastes baseband, analog front-end (AFE), and backhaul power whenever users cluster or vacate cells~\cite{khreishah2018tgcn,sanchezvital2025wifi8}. Yet translating RF sleep policies to optical HLWNets faces three physical obstacles routinely idealized away in static benchmarks.
+
+First, handheld receivers undergo rapid, temporally correlated 3D orientation jitter~\cite{soltani2019tcom} and intermittent human-body blockage~\cite{wu2020tcom}: even stationary users repeatedly lose line-of-sight (LoS), triggering $200$--$500\text{ ms}$ horizontal (LiFi--LiFi) and vertical (LiFi--Wi-Fi) handover blackouts and causing reactive AP sleepers to thrash. Second, LiFi APs are dual-purpose luminaires: during dimmed or nighttime operation, constant DC LED illumination power ($P_{\text{illum}}$) stays on regardless of communication sleep, shrinking available sleep savings~\cite{khreishah2018tgcn}. Third, bundling improved association with a new sleep controller confounds association gains with sleep-policy gains and obscures stability--efficiency trade-offs when transition energy is small.
+
+To address these gaps rigorously without post-hoc metric shopping, we investigate three research questions:
+\begin{itemize}\setlength{\itemsep}{0.5pt}\setlength{\topsep}{1.5pt}
+    \item \textbf{RQ1 (Failure Quantification):} How severely do random device orientation and transient human blockage degrade the energy savings, outage probability, and sleep-state stability of naive AP-sleep controllers relative to static, upward-facing models?
+    \item \textbf{RQ2 (Illumination Coupling):} How much real energy savings remain across ambient-lighting modes (daylight, partial dimming, nighttime) once dual-purpose LED illumination power is decoupled from communication-sleep power?
+    \item \textbf{RQ3 (Control Performance):} How effectively can a lightweight, orientation- and blockage-aware AP-sleep load-balancing policy improve EE (bits/joule), fairness, and flip stability over always-on and blockage-blind baselines without exponential $2^N$ complexity?
+\end{itemize}
+
+Following a pre-registered, seed-blinded protocol (\texttt{v0.6.2-code-frozen}) under Option A (keeping \texttt{Proposed-Hyst} untouched after dev-seed $200$--$214$ auditing and scoping tabular \texttt{Proposed-QL} strictly as a secondary TOST ablation), our four contributions are:
+\begin{enumerate}\setlength{\itemsep}{0.5pt}\setlength{\topsep}{1.5pt}
+    \item \textbf{Decoupled HLWNet Sleep-Impairment Model:} Couples Soltani's AR(1) 3D orientation dynamics, $2$-state Markov blockage sweeps, decoupled DC LED bias ($0/4.5/9.0\text{ W/AP}$), $4$-tier communication sleep states, and exact $6$-cause outage attribution ($<10^{-9}$ error).
+    \item \textbf{Deconfounded Fair Baseline Architecture:} Extracts \texttt{ProposedAssociator} and equips always-on, blockage-blind, and guarded centralized greedy baselines with identical association, wake latency, and transition-energy accounting to isolate sleep-guard effects.
+    \item \textbf{Pre-Registered Confirmatory Audit ($M=216$):} Executes one combined Holm-Bonferroni family (\texttt{P1}--\texttt{P8}), co-primary CIs, and $\pm 3.0\%$ TOST equivalence on locked seeds $300$--$314$ across $27$ unique points, disclosing both gains ($7/8$ met; $+31.54\%$ mean EE vs.\ \texttt{Always-On (+PA)}, $-44.2\%$ to $-75.5\%$ flips vs.\ \texttt{BB+PA}) and negative outcomes (\texttt{P6} \textbf{NOT MET} at $20/27$; \texttt{BB+PA} winning raw $1\times$ EE, outage, and P5 across $27/27$ points).
+    \item \textbf{Stationary \& Switching-Cost Diagnostics:} Isolates $0\text{ m/s}$ tilt/blockage volatility ($11.29\text{ HO/s}$, $36.86\%$ outage) and quantifies exact $1\times$--$100\times$ break-even thresholds ($k^*=49.19\times$ Daylight, $73.08\times$ Nighttime).
+\end{enumerate}
+
+\section{Related Work and Gap Analysis}
+\label{sec:related}
+
+Research on indoor HLWNets spans three largely separate threads: (i)~illumination-aware energy management and AP sleeping, (ii)~handover and load balancing under mobility, tilt, and blockage, and (iii)~reinforcement-learning (RL) control. Table~\ref{tab:related} summarizes key representative studies and the combined gap addressed here.
+
+\begin{table*}[!t]
+\centering
+\caption{Comparison of Representative Indoor LiFi, HLWNet, and AP-Sleep Literature Against This Study}
+\label{tab:related}
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lllll@{}}
+\toprule
+\textbf{Reference} & \textbf{Channel / Mobility / Tilt} & \textbf{Blockage Model} & \textbf{Lighting / AP-Sleep} & \textbf{Gap Addressed by This Study} \\
+\midrule
+Soltani et al.~\cite{soltani2019tcom} & Lambertian LoS; AR(1) tilt & None & None & Omits blockage, LED bias \& AP sleep \\
+Soltani Thesis~\cite{soltani2019thesis} & ORWP, 3-axis AR(1), NLoS & Human prism + self-block & Energy ASM; no LED bias & No Wi-Fi offload or AP-sleep policy \\
+Wu \& Haas (JOCN '19)~\cite{wu2019jocn} & 16 LiFi + 1 Wi-Fi; mobility & Implicit / mobility focus & None (LB focus) & No AP-sleep tiers, tilt, or LED bias \\
+Wu \& Haas (TCOM '20)~\cite{wu2020tcom} & 16 LiFi + 1 Wi-Fi; mobility & Light-path blockage & None (LB focus) & No AP-sleep scheduling or switching cost \\
+Khreishah et al.~\cite{khreishah2018tgcn} & Static UTs; no tilt & None & Joint LED + binary ON/OFF & No mobility, tilt, blockage, or flips \\
+Gong et al.~\cite{gong2023photonics} & Lambertian LoS; AGV & Geometric obstacles & None & Warehouse AGV; no tilt/Wi-Fi/sleep \\
+Palitharathna et al.~\cite{palitharathna2024ris} & LoS + RIS wall mirror & Mobility + $\xi_i$ degree & None (RIS hardware) & Hardware relay; no Wi-Fi or AP sleep \\
+Sanchez-Vital et al.~\cite{sanchezvital2025wifi8} & RF / Wi-Fi 8 (470 APs) & N/A & 5-tier Doze/DPS/SDPS & RF-only; lacks optical HLWNet \& LED \\
+\textbf{This Study (HLWNet)} & \textbf{16 LiFi + 1 Wi-Fi; AR(1)} & \textbf{2-state Markov sweep} & \textbf{Decoupled LED + 4-tier + $k^*$} & \textbf{Unifies all + pre-reg.\ Holm + $\mathcal{O}(NU)$} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\subsection{Illumination Coupling, Energy Efficiency, and AP Sleeping}
+Khreishah et al.~\cite{khreishah2018tgcn} coupled illumination constraints with binary RF--VLC AP activation for static, upward-facing terminals, omitting mobility, tilt, and state thrashing. Dimming schemes such as \texttt{iDim}~\cite{nguyen2021idim} confirm that optical communication coexists with controlled DC illumination, motivating decoupled LED lighting and communication-sleep power accounting. Strategic VLC AP sleeping~\cite{kumar2021sleep}, QoS-based hybrid IoT AP selection~\cite{asad2022tgcn}, light-enabled IoT coexistence~\cite{anwar2022tgcn}, and service-differentiated HLWNet energy management~\cite{ihsan2026tgcn} improve aggregate bits/joule but generally omit multi-tier wake latencies, transition-energy scaling, and flip-rate budgets. In RF, Sanchez-Vital et al.~\cite{sanchezvital2025wifi8} formalize multi-tier Wi-Fi~8 AP Power Save states (Doze/DPS/SDPS), inspiring our $4$-tier optical sleep hierarchy without optical LoS intermittency or LED bias.
+
+\subsection{Handover, Orientation Jitter, and Optical Blockage}
+HLWNet surveys~\cite{wu2021comst,ghaderi2023osn} identify narrow-attocell handover overhead as the primary QoS bottleneck. Wu and Haas~\cite{wu2019jocn,wu2020tcom} established the $16$-LiFi plus $1$-Wi-Fi topology and mobility/blockage-aware load balancing, while smart~\cite{wu2020twc} and adaptive~\cite{ma2022access} handovers reduce ping-pong transitions. Soltani et al.~\cite{soltani2019tcom,soltani2019thesis} measured smartphone polar tilt statistics and AR(1) dynamics; later studies examined infrared uplinks~\cite{chen2021tcom}, AGV geometric blockage~\cite{gong2023photonics}, and RIS relays~\cite{palitharathna2024ris}. None jointly evaluate multi-tier LiFi AP sleep stability and decoupled lighting bias under simultaneous 3D tilt and Markov blockage.
+
+\subsection{RL-Based Load Balancing in HLWNets}
+Q-learning load balancing~\cite{ahmad2020access,ahmad2022jsyst} and prediction-assisted RL handover~\cite{frometa2024jocn} have been studied in HLWNets, but prior work rarely isolates learned-policy gains from accompanying heuristic guards or applies pre-registered family-wise error control and formal equivalence testing against deterministic hysteresis.
+
+\section{System Model and Problem Formulation}
+\label{sec:model}
+
+We consider a single-room indoor HLWNet ($10\times 10\times 3.0\text{ m}$) equipped with a $4\times 4$ ceiling grid of $N=16$ LiFi APs ($2.5\text{ m}$ spacing, frequency reuse factor $\text{FR}=4$, $20\text{ MHz}$ optical bandwidth per sub-band) and one central $5\text{ GHz}$ Wi-Fi AP ($40\text{ MHz}$, $20\text{ dBm}$, $7\text{ dB}$ noise figure, aggregate MAC cap $120\text{ Mbps}$ shared equally across attached Wi-Fi users), following~\cite{wu2019jocn,wu2020tcom}. Simulation physics advance at tick resolution $\Delta t = 0.010\text{ s}$ over $T_{\text{sim}}=30.0\text{ s}$ ($3000$ ticks), whereas AP-sleep and load-balancing decisions execute at control interval $T_{\text{ctrl}} = \texttt{CONTROL\_INTERVAL\_S} = 0.200\text{ s}$ ($150$ control steps; an unused legacy dataclass field \texttt{t\_ctrl\_s}$=0.100\text{ s}$ in \texttt{config.py} is never read by any controller or runner). Table~\ref{tab:params} lists all locked simulator parameters from \texttt{config.py} (\texttt{v0.6.2-code-frozen}).
+
+\input{tables/table_params.tex}
+
+\subsection{Optical Channel, VLC Capacity, and Wi-Fi Model}
+Each LiFi AP points straight downward with Lambertian semi-angle $\Phi_{1/2}=60^\circ$ ($m=1$). For user $u$ at height $h_r$ ($0.8\text{ m}$ sitting, $1.4\text{ m}$ walking) with unit receiver normal $\mathbf{n}_u$, distance $d_{i,u}$, irradiance angle $\phi_{i,u}$, and incidence angle $\psi_{i,u}$, the Lambertian LoS optical DC gain~\cite{gong2023photonics,soltani2019tcom} and VLC lower-bound capacity~\cite{palitharathna2024ris} are:
+\begin{align}
+H^{\text{LoS}}_{i,u} &= \frac{(m+1)A}{2\pi d_{i,u}^2}\cos^m(\phi_{i,u})\,T_s g(\psi_{i,u})\cos(\psi_{i,u}) \nonumber \\
+&\quad \times \mathbb{I}[0 \le \psi_{i,u} \le \Psi_c], \nonumber \\
+R_{i,u} &= B \log_2\!\left(1 + \frac{e}{2\pi}\text{SINR}_{i,u}\right), \label{eq:channel}
+\end{align}
+where $S_{i,u} = \big(R_{\text{PD}}(P_{\text{opt}}/\eta_{\text{DCO}})H^{\text{LoS}}_{i,u} b_{i,u} a_i\big)^2$ is the received electrical power under binary unblocked indicator $b_{i,u}\in\{0,1\}$ and active-AP mask $a_i\in\{0,1\}$, and $\text{SINR}_{i,u} = S_{i,u}\big/(N_0 B + \sum_{j\in\mathcal{I}(i)} S_{j,u}\big)$ accounts for same-sub-band FR=4 interference $\mathcal{I}(i)$. A LiFi link is valid iff $\text{SINR}_{i,u}\ge \gamma_0 = 20\text{ dB}$; active APs divide capacity via equal TDMA time-sharing scaled by sleep-tier capacity factor $c(s_i)\in\{0,0,0.5,1.0\}$. Importantly, an AP currently completing a wake-up transition ($s_i\ge \texttt{REDUCED\_CAP}$) emits FR=4 optical interference immediately while delivering $0\text{ Mbps}$ to its attached users until its wake timer expires.
+
+\subsection{AR(1) 3D Orientation Jitter and Markov Blockage}
+Users move via constant-speed or varying-pause Random Waypoint mobility~\cite{soltani2019thesis}. Receiver polar tilt $\theta_u(t)$ evolves via Soltani's first-order autoregressive process~\cite{soltani2019tcom}:
+\begin{equation}
+\theta_u(t+\Delta t) = c_0 + c_1\,\theta_u(t) + w_u(t), \label{eq:ar1}
+\end{equation}
+clipped to $[0^\circ,89^\circ]$, where $c_1 = 0.05^{\Delta t/T_c}$, $c_0 = (1-c_1)\mu_\theta$, and innovation standard deviation is $\sigma_w = \sigma_\theta\sqrt{1-c_1^2}$. For walking users, $w_u(t)\sim\mathcal{N}(0,\sigma_w^2)$ ($\mu_\theta=29.67^\circ$, $\sigma_\theta=7.78^\circ$, $T_c=0.130\text{ s}$). For sitting users ($\mu_\theta=41.39^\circ$, $\sigma_\theta=7.68^\circ$, $T_c=0.373\text{ s}$), \texttt{impairments.py} draws zero-mean Laplace innovations $w_u(t)\sim\text{Laplace}(0, b_{\text{innov}})$ with $b_{\text{innov}}=\sigma_w/\sqrt{2}=2.092^\circ$ and $c_1=0.922826$. Because an AR(1) sum of i.i.d.\ Laplace innovations aggregates many past shocks, its stationary marginal distribution is \textbf{nearly Gaussian} rather than pure Laplace: analytical Fisher excess kurtosis is $\kappa = 3(1-c_1^2)^2/(1-c_1^4) = 0.2404$ (verified via $500{,}000$-step Monte Carlo simulation: mean $41.34^\circ$, std $7.68^\circ$, $\hat{\kappa}=0.2432$, zero clipping), compared to $3.0$ for a pure Laplace marginal ($b=5.43^\circ$) and $0.0$ for Gaussian. We note this slight tail-shape mismatch as a minor modeling limitation.
+
+Optical light-path blockage is modeled independently per $(i,u)$ link via a $2$-state continuous-time Markov chain with arrival rate $\lambda_b$ and mean duration $\bar{T}_b$ (nominal $\lambda_b=0.5\text{ s}^{-1}$, $\bar{T}_b=0.5\text{ s}$, swept across five levels from \texttt{none} to \texttt{severe}: $3\times\lambda_b$, $1.5\times\bar{T}_b$).
+
+\subsection{Decoupled 6-Bucket Power Model, Timing, and Observability}
+Each LiFi AP occupies one of four communication sleep tiers $s_i(t)\in\{0,1,2,3\}$ corresponding to \texttt{DOZE}, \texttt{LISTEN\_CCA}, \texttt{REDUCED\_CAP}, and \texttt{FULL\_ACTIVE}, with communication power $P_{\text{comm}}\in\{0.2, 1.0, 2.8, 5.0\}\text{ W}$ and capacity factors $\{0, 0, 0.5, 1.0\}$~\cite{sanchezvital2025wifi8}. Total instantaneous system power decomposes into six additive buckets:
+\begin{align}
+P_{\text{total}}(t) &= P_{\text{illum}} + P_{\text{comm}}(t) + P_{\text{trans}}(t) \nonumber \\
+&\quad + P_{\text{wifi}}(t) + P_{\text{bh}}(t) + P_{\text{ue}}(t), \label{eq:power}
+\end{align}
+where $P_{\text{illum}} = N P_{\text{LED}}(\ell)\in\{0, 72, 144\}\text{ W}$ for Daylight, Partial Dimming, and Nighttime is strictly decoupled from $s_i(t)$ so DC LED lighting never drops during communication sleep; $P_{\text{trans}}(t) = \frac{1}{\Delta t}\sum_i E_{\text{tr}}(s_i(t-\Delta t), s_i(t))$ charges $0.15\text{ J}$ (\texttt{DOZE}$\to$serving), $0.10\text{ J}$ (\texttt{LISTEN}$\to$serving), $0.04\text{ J}$ (\texttt{RED}$\to$\texttt{FULL}), and $0.01\text{ J}$ step-down; $P_{\text{wifi}}(t)$ is $2.5\text{ W}$ idle or $6 + 4\min(1, U_w/4)\text{ W}$ active; $P_{\text{bh}}(t) = 8 + 0.25 N_{\text{serv}}(t)\text{ W}$; and $P_{\text{ue}}(t) = 0.5 U_{\text{LiFi}} + 0.8 U_{\text{WiFi}} + 0.1 U_{\text{out}}\text{ W}$.
+
+Handover blackouts enforce $T_{\text{HHO}}=200\text{ ms}$ (LiFi--LiFi) and $T_{\text{VHO}}=500\text{ ms}$ (LiFi$\leftrightarrow$Wi-Fi), while AP wake-up delays impose $T_{\text{wake}}\in\{50, 20, 10\}\text{ ms}$ for wakes from \texttt{DOZE}, \texttt{LISTEN\_CCA}, and \texttt{REDUCED\_CAP}, respectively. In the locked simulator, SDN-coordinated handover and wake timers execute in parallel, giving user interruption $\max(T_{\text{ho}}, T_{\text{wake}})$ (exploratory serial stacking $T_{\text{wake}}+T_{\text{ho}}$ is examined in Section~\ref{sec:results_serial}). Every sleep controller observes potential link qualities via \texttt{compute\_lifi\_metrics(..., active\_ap\_mask=None)}, representing negligible-overhead LED discovery beacons or Wi-Fi/IR-uplink localization plus IMU orientation estimation shared identically across all controllers.
+
+\section{Proposed Controllers and Fair Baselines}
+\label{sec:controllers}
+
+\subsection{Shared Association Engine (\texttt{ProposedAssociator})}
+To prevent confounding association improvements with AP-sleep control, \texttt{ProposedAssociator} encapsulates three reusable mechanisms shared across \texttt{Proposed-Hyst} and fair comparators:
+\begin{enumerate}\setlength{\itemsep}{0.5pt}\setlength{\topsep}{1.5pt}
+    \item \textbf{EWMA Channel Smoothing:} Clips SINR at $0\text{ dB}$ over a $4$-step window ($\alpha=0.55$) and computes unblocked-conditioned smoothed rates (ignoring zero-rate blocked ticks).
+    \item \textbf{Blockage-Persistence Ride-Through:} Holds a user's serving LiFi AP through drops shorter than $0.40\text{ s}$ if an alternate serving LiFi AP exists (avoiding $200\text{ ms}$ HHO) or $0.60\text{ s}$ otherwise (avoiding $500\text{ ms}$ VHO).
+    \item \textbf{Hysteresis \& Wi-Fi Cap:} Assigns remaining LiFi-capable UEs descending using \texttt{HYST\_HO\_MARGIN}$=1.28$ (vanilla $1.25$), Wi-Fi offload penalty $1.35$, VHO return margin $1.25$ ($\ge 22.0\text{ dB}$ smoothed SINR), and Wi-Fi utilization cap $0.75$ ($\le 3$ UEs when valid LiFi exists).
+\end{enumerate}
+Pending-UE ordering uses \texttt{order\_by="smoothed\_rate"} for \texttt{Proposed-Hyst}, \texttt{Always-On (+PA)}, \texttt{BB (full-cap, +PA)}, and \texttt{Greedy-EE (+PA+G)}, versus \texttt{order\_by="inst\_sinr"} for frozen \texttt{Proposed-QL} (Week~4 Q-table parity).
+
+\subsection{Primary Hysteresis Sleep Controller (\texttt{Proposed-Hyst})}
+\texttt{Proposed-Hyst} pairs \texttt{ProposedAssociator} with per-AP minimum dwell timers ($T_{\text{wake}}^{\min}=2.0\text{ s}$, $T_{\text{sleep}}^{\min}=1.2\text{ s}$), an empty-AP idle-grace timer ($T_{\text{idle}}=1.0\text{ s}$), and marginal-EE wake/step-down gating driven by an EWMA estimate $\hat{\eta}_{\text{sys}}$ of achieved system EE (using $T_{\text{ctrl}}$-amortized transition power). Algorithm~\ref{alg:hyst} summarizes each $200\text{ ms}$ control decision, which runs in $\mathcal{O}(NU)$ time without searching the $2^N$ power-state space.
+
+\begin{algorithm}[!t]
+\caption{\texttt{Proposed-Hyst} Control Step ($\mathcal{O}(NU)$ per $T_{\text{ctrl}}=0.200\text{ s}$)}
+\label{alg:hyst}
+\scriptsize
+\begin{algorithmic}[1]
+\REQUIRE Instantaneous $\text{SINR}_{i,u}$, $R_{i,u}$, $R^w_u$, previous states $s^{\text{prev}}_i$, $a^{\text{prev}}_u$, dwell clocks $d_i$, idle streaks $\tau^{\text{idle}}_i$, EWMA $\hat{\eta}_{\text{sys}}$.
+\STATE Advance $d_i \gets d_i + T_{\text{ctrl}}$; update EWMA $\widetilde{\text{SINR}}_{i,u}$, conditioned rate $\widetilde{R}_{i,u}$, and drop streaks via \texttt{ProposedAssociator}.
+\STATE Lock APs violating dwell timers: $\mathcal{L}_{\text{on}} = \{i : s^{\text{prev}}_i \ge 2 \land d_i < 2.0\text{ s}\}$, $\mathcal{L}_{\text{off}} = \{i : s^{\text{prev}}_i < 2 \land d_i < 1.2\text{ s}\}$; wakeable set $\mathcal{W} = \{i : s^{\text{prev}}_i < 2\} \setminus \mathcal{L}_{\text{off}}$.
+\STATE \textbf{Pass 1 (Ride-Through):} Keep UE $u$ on $a^{\text{prev}}_u$ if serving and drop streak $< 0.4\text{ s}$ (HHO) or $< 0.6\text{ s}$ (VHO); assign UEs with no valid AP in $\mathcal{A}_{\text{prev}}\cup\mathcal{W}$ to Wi-Fi.
+\STATE \textbf{Pass 2 (Association \& Marginal-EE Wake):} Sort remaining UEs by descending $\max_i \widetilde{R}_{i,u}$. For each UE $u$:
+\STATE \quad Select best active AP $i^*$ using HHO margin $1.28$; select best wakeable AP $j^*\in\mathcal{W}$.
+\STATE \quad Wake $j^*$ if $i^*$ absent, or if $\widetilde{R}_{j^*,u} > \lambda_w \widetilde{R}_{i^*,u}$ ($\lambda_w=1.32$ on $a^{\text{prev}}_u$, $1.22$ else) \textbf{and} $\Delta R_{\text{wake}}/\Delta P_{\text{wake}} \ge \hat{\eta}_{\text{sys}}$.
+\STATE \quad Resolve LiFi vs.\ Wi-Fi via VHO margins and Wi-Fi cap ($0.75$).
+\STATE \textbf{Pass 3 (AP Sleep-Tier Selection):} For each AP $i$:
+\STATE \quad If load $n_i \ge 2$: promote immediately to \texttt{FULL\_ACTIVE}.
+\STATE \quad Else if $n_i = 1$: hold $s^{\text{prev}}_i$ if $i\in\mathcal{L}_{\text{on}}$; else use \texttt{REDUCED\_CAP} iff $0.5\widetilde{R}_{i,u_0}\ge 10\text{ Mbps}$ and $0.5\widetilde{R}_{i,u_0}/2.2\text{ W} < \beta \hat{\eta}_{\text{sys}}$; else \texttt{FULL\_ACTIVE}.
+\STATE \quad Else ($n_i = 0$): increment $\tau^{\text{idle}}_i$; step down to \texttt{DOZE} only if $i\notin\mathcal{L}_{\text{on}}$, $\tau^{\text{idle}}_i \ge 1.0\text{ s}$, and Wi-Fi cap not exceeded near $i$.
+\STATE Reset $d_i\gets 0$ on state change; update $\hat{\eta}_{\text{sys}}$ using $T_{\text{ctrl}}$-amortized power.
+\RETURN $(s_i, a_u)$.
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Complete 10-Controller Roster and Secondary RL Ablation}
+Every sweep evaluates $10$ controllers across five families:
+\begin{enumerate}\setlength{\itemsep}{0.5pt}\setlength{\topsep}{1.5pt}
+    \item \textbf{Always-On (2):} \texttt{Always-On} (all $16$ APs \texttt{FULL\_ACTIVE}, vanilla $1.25$ association) and \texttt{Always-On (+PA)} (shared \texttt{ProposedAssociator}, \texttt{smoothed\_rate}).
+    \item \textbf{Lower Bound (1):} \texttt{Random-Sleep} (randomly sleeps idle or $1$-UE APs with probability $0.5$, vanilla association).
+    \item \textbf{Blockage-Blind Traffic Sleepers (3):} Legacy \texttt{BB (half-cap)} ($0$ UEs $\to$ \texttt{DOZE}, $1$ UE $\to$ \texttt{REDUCED\_CAP} if $\ge 10\text{ Mbps}$, $\ge 2$ UEs $\to$ \texttt{FULL\_ACTIVE}); deconfounded \texttt{BB (full-cap)} ($\ge 1$ UE $\to$ \texttt{FULL\_ACTIVE}); and \texttt{BB (full-cap, +PA)} (identical \texttt{ProposedAssociator} and ride-through as \texttt{Proposed-Hyst} with unguarded $0$-UE $\to$ \texttt{DOZE}, isolating pure sleep-guard impact).
+    \item \textbf{Centralized Greedy-EE (2):} Plain \texttt{Greedy-EE}---a myopic centralized step-down search (not an upper bound) evaluating $T_{\text{ctrl}}$-amortized EE without raising outage in $\mathcal{O}(N^2)$ candidate checks ($\le 136$) and $\mathcal{O}(N^3 U)$ total work---and \texttt{Greedy-EE (+PA+G)}, equipped with \texttt{ProposedAssociator}, $2.0\text{ s}/1.2\text{ s}$ dwell timers, and a strict \textbf{non-evicting} $1.0\text{ s}$ idle guard (cannot force a busy serving AP to \texttt{DOZE} to evict UEs).
+    \item \textbf{Proposed \& Secondary RL (2):} Pre-registered primary $\mathcal{O}(NU)$ \texttt{Proposed-Hyst} (Option A) and secondary \texttt{Proposed-QL}---a parameter-sharing tabular Q-learning policy over $3^5=243$ local discrete states (load, SINR, Wi-Fi load, blockage, lighting) $\times 4$ actions, trained offline for $90$ episodes on held-out seeds $100$--$189$, frozen (\texttt{qtable\_week4.npy}, $\epsilon=0$), and evaluated with dwell guards ON (\texttt{inst\_sinr} ordering) plus an unguarded \texttt{No Guard} diagnostic ablation.
+\end{enumerate}
+
+\section{Experimental Setup and Pre-Registration}
+\label{sec:setup}
+
+Strict disjoint seed partitions are enforced in code: seeds $100$--$189$ (historical training/Q-table calibration, forbidden at evaluation), $200$--$214$ (development auditing and margin calibration), $299$ (pre-freeze full-duration smoke test), and $300$--$314$ ($n=15$ locked confirmatory test seeds, executed only after tagging \texttt{v0.6.2-code-frozen} with $47/47$ passing \texttt{pytest} validation tests). Common random numbers (CRN) ensure all $10$ controllers face bit-identical mobility, 3D tilt, and blockage realizations per \texttt{(point, seed)}.
+
+Five sweeps span $31$ slots---lighting ($3$), blockage ($5$), mobility/orientation ($8$: fixed upward vs.\ Soltani 3D tilt at $0.1, 1.0, 2.5, 5.0\text{ m/s}$), mobility mode ($3$: stationary, constant, varying-pause), and user density ($12$: $5$--$30$ UEs across Daylight and Nighttime)---deduplicating $4$ identical nominal slots to exactly \textbf{$27$ unique physical operating points} (bit-exact CRN agreement verified to $<10^{-5}$).
+
+All primary claims form one combined Holm-Bonferroni step-down family~\cite{holm1979} of $M = 8\times 27 = 216$ one-sided paired Student-$t$ tests ($\text{df}=14$, $\alpha=0.05$) with Wilcoxon sensitivity checks: \texttt{P1}/\texttt{P2} (\texttt{Proposed-Hyst} vs.\ \texttt{Always-On (+PA)}: EE $\Delta>0$, $27/27$; outage NI $\Delta < +2.0\text{ pp}$, $\ge 25/27$); \texttt{P3} (\texttt{Proposed-Hyst} vs.\ \texttt{BB (full-cap, +PA)}: flips $\Delta<0$, $27/27$); \texttt{P4}/\texttt{P5}/\texttt{P6} (\texttt{Proposed-Hyst} vs.\ \texttt{Greedy-EE (+PA+G)}: EE $\Delta>0$, $\ge 24/27$; flips $\Delta<0$, $27/27$; outage NI $\Delta < +2.0\text{ pp}$, $\ge 24/27$); and \texttt{P7}/\texttt{P8} (\texttt{Always-On (+PA)} vs.\ \texttt{Always-On}: outage $\Delta<0$, $\ge 25/27$, scoped to $\le 2.5\text{ m/s}$ and $5$--$30$ UEs; HO $\Delta<0$, $27/27$).
+Outside Holm, we report co-primary two-sided $95\%$ CIs for \texttt{Proposed-Hyst} vs.\ \texttt{BB (full-cap, +PA)} and \texttt{BB (full-cap)} on EE, outage, and P5 throughput across all $27$ points; secondary paired TOST equivalence~\cite{lakens2017tost} ($\pm 3.0\%$ relative EE, $\alpha=0.05$) for \texttt{Proposed-QL} vs.\ \texttt{Proposed-Hyst}; and Jain's Fairness Index (JFI)~\cite{jain1984fairness} over $30\text{ s}$ per-user time-averaged rates $\bar{R}_u$. Note that \texttt{outage\_pct} counts per-$10\text{ ms}$-user-ticks below $10\text{ Mbps}$ while P5 throughput is the $5$th percentile of $30\text{ s}$ per-user averages; zero sub-timer flips (\texttt{sub\_timer\_flips}$=0$) on guarded controllers is verified strictly as a \textbf{code-enforced} sanity check, not an empirical discovery.
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Pre-Registered Primary Holm-Bonferroni Family ($M=216$)}
+\label{sec:results_holm}
+
+\input{tables/table_holm.tex}
+\input{tables/table_failures.tex}
+
+Across all $M=216$ confirmatory tests on locked seeds $300$--$314$, $204/216$ reject $H_0$ at $p_{\text{Holm}}<0.05$ and $12/216$ fail: \textbf{$7/8$ pre-registered hypotheses are MET, while \texttt{P6} is NOT MET ($20/27$ vs.\ threshold $\ge 24/27$)} (Table~\ref{tab:holm}, Fig.~\ref{fig:holm}). Non-parametric Wilcoxon concordance is high ($203/216$; \texttt{P6} $19/27$). Table~\ref{tab:failures} discloses all $12$ failing tests verbatim, and Table~\ref{tab:paired_check} confirms exact agreement ($<10^{-8}$, max direct $t$-error $5.4\times 10^{-19}$) between independent raw-seed recomputations (using margin $+2.0\text{ pp}$ on \texttt{P2}/\texttt{P6}) and the frozen statistical outputs.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.70\textwidth]{figures/fig4_holm_heatmap.pdf}
+\caption{Combined primary Holm-Bonferroni heatmap ($M=216$, $\alpha=0.05$, seeds $300$--$314$): green cells pass ($204/216$); red/hatched cells mark the $12$ failures (\texttt{P4}: $3$, \texttt{P6}: $7$, \texttt{P7}: $2$), yielding $7/8$ MET and \texttt{P6} NOT MET ($20/27$).}
+\label{fig:holm}
+\end{figure*}
+
+\input{tables/table_paired_check.tex}
+
+Three findings stand out. First, pure guarded sleeping (\texttt{P1}--\texttt{P2}) succeeds universally: \texttt{Proposed-Hyst} improves EE over \texttt{Always-On (+PA)} on $27/27$ points ($+0.13$ to $+6.37\text{ Mb/J}$, $+2.15\%$ to $+113.39\%$, mean $+31.54\%$) while clearing $+2.0\text{ pp}$ outage non-inferiority on $27/27$ points ($-1.02$ to $+0.98\text{ pp}$). Second, flip suppression (\texttt{P3}, \texttt{P5}) and handover reduction (\texttt{P8}) pass $27/27$ universally. Third, \texttt{P6} fails its $\ge 24/27$ threshold because \texttt{Proposed-Hyst}'s mean outage exceeds non-evicting \texttt{Greedy-EE (+PA+G)} by $+0.50$ to $+1.30\text{ pp}$ at $7$ dynamic points (e.g., \texttt{lighting/daylight} $+0.6067\text{ pp}$, $p_{\text{raw}}=0.00495$, $p_{\text{Holm}}=0.05258$): although point estimates stay inside $+2.0\text{ pp}$, seed variance across $n=15$ seeds prevents clearing the step-down multiplicity threshold at $M=216$. Similarly, \texttt{P4} misses significance on $3$ congested/severe points (\texttt{blockage/severe}, \texttt{tilt\_5.0mps}, \texttt{day\_30ue}) while meeting its $\ge 24/27$ threshold ($+0.89\%$ to $+10.61\%$, mean $+4.81\%$), and \texttt{P7} fails solely at $5.0\text{ m/s}$ as expected from our $\le 2.5\text{ m/s}$ scope.
+
+\subsection{Illumination Coupling, \texttt{BB+PA} Trade-Off, and Secondary TOST}
+\label{sec:results_lighting}
+
+\input{tables/table_nominal10.tex}
+\input{tables/table_ranking.tex}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.70\textwidth]{figures/fig1_ee_vs_lighting.pdf}
+\caption{System EE (Mbits/J, $95\%$ CI) across lighting modes and densities (seeds $300$--$314$). Decoupled LED bias ($72/144\text{ W}$) reaches $57.8\%$--$74.8\%$ of Nighttime power; \texttt{BB (full-cap, +PA)} leads raw $1\times$ EE everywhere.}
+\label{fig:lighting}
+\end{figure*}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.70\textwidth]{figures/fig2_ee_flip_tradeoff.pdf}
+\caption{Efficiency--stability trade-off across $27$ points (seeds $300$--$314$): (a) $1\times$ EE vs.\ AP flips; (b) relative EE vs.\ signed relative flip change of \texttt{Proposed-Hyst} vs.\ \texttt{BB (full-cap, +PA)} ($-44.2\%$ to $-75.5\%$ flips at $-4.20\%$ to $-29.48\%$ EE).}
+\label{fig:tradeoff}
+\end{figure*}
+
+Table~\ref{tab:nominal10} reports all $10$ controllers at the nominal $10$-UE operating point (including \texttt{Random-Sleep}, \texttt{BB (half-cap)}, Nighttime EE, Wi-Fi offload \%, and Jain's fairness index JFI), while Table~\ref{tab:ranking} ranks comparators across all $27$ unique points. Answering \textbf{RQ2}, decoupled LED illumination ($0/72/144\text{ W}$) accounts for $57.8\%$ (\texttt{Always-On}) to $74.8\%$ (\texttt{BB half-cap}) of Nighttime power ($67.3\%$ for \texttt{Proposed-Hyst}, $70.2\%$ for \texttt{BB+PA}), compressing \texttt{Proposed-Hyst}'s nominal EE gain over \texttt{Always-On (+PA)} from $+46.5\%$ in Daylight ($13.39$ vs.\ $9.14\text{ Mb/J}$) to $+24.0\%$ in Partial Dimming ($6.67$ vs.\ $5.38\text{ Mb/J}$) and $+16.7\%$ at Nighttime ($4.44$ vs.\ $3.81\text{ Mb/J}$; Fig.~\ref{fig:lighting}). Removing the legacy half-cap rule alone lifts vanilla \texttt{BB} Daylight EE from $10.08$ to $14.84\text{ Mb/J}$ and P5 throughput from $39.61$ to $73.08\text{ Mbps}$, while \texttt{Random-Sleep} collapses to $4.29\text{ Mb/J}$, $64.93\%$ outage, $21.15\text{ Mbps}$ P5, and $3232.8\text{ flips/min}$. Across the $9$ structured controllers, JFI remains tightly clustered at $0.975$--$0.982$ ($0.9796$ for \texttt{Proposed-Hyst}).
+
+Critically, co-primary CIs (Fig.~\ref{fig:tradeoff}) reveal a decisive efficiency--stability trade-off: \textbf{unguarded \texttt{BB (full-cap, +PA)} wins across all $27/27$ unique points on raw $1\times$ EE ($-4.20\%$ to $-29.48\%$, mean $-14.50\%$ for \texttt{Proposed-Hyst}), outage ($+0.257$ to $+2.518\text{ pp}$ lower for \texttt{BB+PA}, nominal $33.80\%$ vs.\ $35.20\%$), and P5 throughput ($0.416$ to $9.118\text{ Mbps}$ / $1.12\%$ to $14.42\%$ higher for \texttt{BB+PA}, nominal $82.14$ vs.\ $75.08\text{ Mbps}$)}. In particular, \texttt{BB (full-cap, +PA)} leads raw $1\times$ Nighttime EE across all user densities ($3.29$ vs.\ $3.00\text{ Mb/J}$ at $5$ UEs; $4.87$ vs.\ $4.44\text{ Mb/J}$ at $10$ UEs; $6.39$ vs.\ $6.12\text{ Mb/J}$ at $30$ UEs), whereas \texttt{Proposed-Hyst} leads Nighttime EE specifically against \texttt{Always-On (+PA)}, \texttt{Greedy-EE (+PA+G)}, and vanilla \texttt{Greedy-EE} (at $10$ UEs). Why does \texttt{BB (full-cap, +PA)} beat \texttt{Proposed-Hyst} on all three QoS/raw-EE axes? Because under parallel $\max(T_{\text{ho}}, T_{\text{wake}})$ timing and small $1\times$ wake energy ($0.15\text{ J}$, $<0.9\%$ of total power), unguarded sleeping keeps every AP available for association on every tick while immediately sleeping empty APs, avoiding both $2.0\text{ s}$ wake-dwell idle power and $1.2\text{ s}$ sleep-dwell wake lockouts (which cause slightly higher ride-through link loss and Wi-Fi offload, $9.11\%$ vs.\ $7.97\%$). The exact price \texttt{BB (full-cap, +PA)} pays is $2.35\times$ higher state cycling ($396.3$ vs.\ $168.4\text{ flips/min}$ nominal Daylight; up to $812.9$ vs.\ $240.8\text{ flips/min}$ at $5.0\text{ m/s}$), which \texttt{Proposed-Hyst} cuts by $44.2\%$--$75.5\%$ everywhere.
+
+For the secondary ablation, frozen $243$-state tabular \texttt{Proposed-QL (Guard=ON)} clears paired TOST equivalence within $[-3.0\%, +3.0\%]$ relative EE to \texttt{Proposed-Hyst} on \textbf{$27/27$ points} ($-1.73\%$ to $+0.49\%$, mean $-0.66\%$; worst $p_{\text{TOST}}=0.0446$ at \texttt{fixed\_5.0mps}, Table~\ref{tab:paired_check}), with nearly identical nominal outage ($35.11\%$ vs.\ $35.20\%$) and flips ($169.7$ vs.\ $168.4\text{ /min}$). Thus, once identical dwell guards and \texttt{ProposedAssociator} are active, this compact $243$-state tabular Q-table yields no material EE improvement over deterministic $\mathcal{O}(NU)$ hysteresis.
+
+\subsection{Blockage, Orientation, and Mobility Sweeps}
+\label{sec:results_sweeps}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.61\textwidth]{figures/fig3_outage_p5_sweeps.pdf}
+\caption{Outage and P5 throughput across blockage and speed/orientation sweeps (seeds $300$--$314$, $95\%$ CI). \texttt{ProposedAssociator} cuts outage $6$--$9\text{ pp}$ for speeds $\le 2.5\text{ m/s}$, whereas ride-through lag erodes gains at $5.0\text{ m/s}$.}
+\label{fig:sweeps}
+\end{figure*}
+
+Figure~\ref{fig:sweeps} answers \textbf{RQ1} and \textbf{RQ3} across blockage and speed/orientation sweeps. Moving from zero blockage (\texttt{none}) to \texttt{severe} blockage raises \texttt{Always-On} outage from $26.52\%$ to $63.89\%$ and drops P5 throughput from $95.33$ to $32.70\text{ Mbps}$. Equipping \texttt{Always-On} with \texttt{ProposedAssociator} cuts outage to $20.31\%$ (\texttt{none}) and $57.46\%$ (\texttt{severe}) while cutting handovers from $8.84\to 5.82\text{ HO/s}$ and $19.68\to 10.55\text{ HO/s}$; \texttt{Proposed-Hyst} preserves these gains ($19.81\%$ and $57.25\%$ outage; $97.25$ and $39.55\text{ Mbps}$ P5) while adding $+51.8\%$ (\texttt{none}) and $+43.9\%$ (\texttt{severe}) EE over \texttt{Always-On (+PA)}. Across speeds, \texttt{ProposedAssociator} reduces outage by $3.0$--$9.0\text{ pp}$ for all $\le 2.5\text{ m/s}$ regimes (e.g., $43.13\%\to 40.24\%$ at \texttt{fixed\_2.5mps}), but at $5.0\text{ m/s}$ (\texttt{P7} failures: $+1.90\text{ pp}$ at \texttt{fixed\_5.0mps}, $+0.05\text{ pp}$ at \texttt{tilt\_5.0mps}) users cross a $2.5\text{ m}$ attocell in $0.50\text{ s}$---comparable to the $0.40$--$0.60\text{ s}$ ride-through timers---causing late handovers and elevated LiFi link-loss ticks ($27.02\%$ vs.\ $4.32\%$ for vanilla \texttt{Always-On} at \texttt{fixed\_5.0mps}). Density scaling from $5$ to $30$ UEs drives Daylight \texttt{Proposed-Hyst} EE from $11.99$ to $14.21\text{ Mb/J}$ (vs.\ $5.62$ to $13.44\text{ Mb/J}$ for \texttt{Always-On (+PA)}) while sleep flips drop from $141.6$ to $72.5\text{ /min}$ as cells remain persistently occupied.
+
+\subsection{Diagnostic A: Stationary ($0\text{ m/s}$) Impairment Isolation}
+\label{sec:results_diag_a}
+
+\input{tables/table_diag_a.tex}
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.61\textwidth]{figures/fig6_outage_causes.pdf}
+\caption{Diagnostic A ($0\text{ m/s}$ vs.\ $1.5\text{ m/s}$) and $6$-cause outage breakdown (Daylight, $10$ UEs, seeds $300$--$314$). 3D tilt and blockage drive $11.29\text{ HO/s}$ and $36.86\%$ outage at $0\text{ m/s}$; \texttt{PA} converts $500\text{ ms}$ VHO blackouts into shorter link-loss ride-through.}
+\label{fig:causes}
+\end{figure*}
+
+Table~\ref{tab:diag_a} and Fig.~\ref{fig:causes} isolate why static upward-facing models mispredict HLWNet reliability (\textbf{RQ1}). With $0\text{ m/s}$ flat receivers and no blockage, outage and handovers are identically $0.00\%$ and $0.00\text{ HO/s}$ ($\text{EE}\approx 21.0\text{ Mb/J}$, $\text{P5}>153\text{ Mbps}$). Enabling Soltani 3D tilt alone at $0\text{ m/s}$ induces $5.18\text{ HO/s}$ and $15.73\%$ outage under vanilla \texttt{Always-On} ($9.69\%$ VHO blackout), which \texttt{ProposedAssociator} cuts to $1.59\text{ HO/s}$ and $7.39\%$ outage ($0.52\%$ VHO blackout, lifting P5 from $67.17$ to $97.02\text{ Mbps}$). Blockage alone produces $7.21\text{ HO/s}$ and $23.49\%$ outage ($4.40\text{ HO/s}$ and $19.28\%$ with \texttt{PA}). Combining 3D tilt and blockage at $0\text{ m/s}$ generates $11.29\text{ HO/s}$ and $36.86\%$ outage---already $85\%$ of the $1.5\text{ m/s}$ mobile outage ($43.36\%$)---confirming that optical link volatility dominates locomotion. Crucially, the $6$-cause breakdown reveals the exact mechanism of \texttt{ProposedAssociator}: it converts costly $500\text{ ms}$ VHO blackouts ($22.56\%\to 6.31\%$ stationary; $25.03\%\to 6.37\%$ mobile) into shorter transient LiFi link-loss ride-through ($3.94\%\to 13.71\%$ stationary; $3.93\%\to 15.77\%$ mobile), yielding a net $-9.42\text{ pp}$ stationary and $-7.69\text{ pp}$ mobile outage reduction.
+
+\subsection{Diagnostic B: Switching-Cost Break-Even Sensitivity}
+\label{sec:results_diag_b}
+
+\input{tables/table_breakeven.tex}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=0.66\columnwidth]{figures/fig5_appendix_switching_cost.pdf}
+\caption{Diagnostic B: EE vs.\ transition-energy scale ($1\times$--$100\times$) in Daylight (top) and Nighttime (bottom), $10$ UEs, seeds $300$--$314$; all $14$ break-even pairs are bracketed.}
+\label{fig:breakeven}
+\end{figure}
+
+To quantify when flip suppression pays back its dwell-timer energy overhead purely in bits/joule, Diagnostic~B scales $E_{\text{tr}}$ across $k\in[1, 5, 15, 25, 50, 100]\times$ (Table~\ref{tab:breakeven}, Fig.~\ref{fig:breakeven}). For scale-invariant pairs (constant throughput $T$, non-transition power $P_0$, and $1\times$ transition power $p$), the exact analytical break-even multiplier is:
+\begin{equation}
+k^* = \frac{T_A P_{0,B} - T_B P_{0,A}}{T_B p_A - T_A p_B}, \label{eq:breakeven}
+\end{equation}
+whereas for scale-reactive Daylight \texttt{Proposed-Hyst} (whose EWMA $\hat{\eta}_{\text{sys}}$ responds mildly to amortized $P_{\text{trans}}$) and \texttt{Greedy-EE}, $k^*$ is obtained via empirical grid interpolation alongside the approximate $1\times$ analytical value. All $14/14$ pairs are strictly bracketed within $[1\times, 100\times]$. Against same-association \texttt{BB (full-cap, +PA)}, \texttt{Proposed-Hyst} reaches pure EE break-even at \textbf{$k^*=49.19\times$ in Daylight} (approx.\ analytical $48.88\times$) and \textbf{$k^*=73.08\times$ in Nighttime} (analytical; grid interp.\ $75.23\times$), corresponding to $\approx 7.4$--$11.0\text{ J}$ effective switching cost per full wake. Against vanilla \texttt{BB (full-cap)} and \texttt{Greedy-EE}, break-even occurs much earlier ($13.03\times$ and $8.44\times$ Daylight; $0.00\times$ and $1.00\times$ Nighttime). Unguarded \texttt{Proposed-QL (No Guard)} mirrors \texttt{BB+PA}, confirming that dwell guards---not the Q-table---govern the $39.26\times$/$65.39\times$ Daylight/Nighttime trade-off. These $k^*$ values are model-sensitivity thresholds rather than hardware-calibrated power measurements, showing that at nominal $1\times$ transition energy, flip suppression must be justified primarily by unmodeled LED driver thermal cycling and SDN/MAC signaling overhead rather than raw bits/joule alone.
+
+\subsection{Exploratory Serial Wake-Up Timing Sensitivity (\texttt{dev seeds 200--214})}
+\label{sec:results_serial}
+
+To assess sensitivity to the locked parallel $\max(T_{\text{ho}}, T_{\text{wake}})$ SDN assumption without violating the test-seed freeze, an isolated exploratory check was run strictly on \textbf{dev seeds 200--214} on local unmerged branch \texttt{exp/serial-wake-blackout} (commit \texttt{4339e16}; never merged into \texttt{main} and excluded from all confirmatory tables). Replacing parallel timing with serial $T_{\text{wake}} + T_{\text{ho}}$ adds $0.12\%$--$1.33\%$ wake outage to \texttt{Proposed-Hyst} versus $0.44\%$--$3.50\%$ to \texttt{BB (full-cap, +PA)}. Even under serial stacking, \texttt{BB (full-cap, +PA)} retains its raw $1\times$ EE lead across all $27/27$ points ($-3.80\%$ to $-23.76\%$ for \texttt{Proposed-Hyst}), and \texttt{Proposed-Hyst} attains nominally lower outage than \texttt{BB (full-cap, +PA)} at only $1$ of $27$ points (\texttt{fixed\_5.0mps}: $-0.79\pm 0.63\text{ pp}$, unadjusted $p = 0.0174$). Furthermore, the $+2.0\text{ pp}$ outage non-inferiority margin versus \texttt{Always-On (+PA)} becomes sensitive at $2.5\text{ m/s}$ (\texttt{fixed\_2.5mps}: $+2.16\pm 0.41\text{ pp}$, upper $95\%$ CI $+2.57\text{ pp}$; \texttt{tilt\_2.5mps}: $+1.82\pm 0.52\text{ pp}$, upper $95\%$ CI $+2.34\text{ pp}$), underscoring that concurrent SDN wake/handover orchestration is operationally important at moderate walking speeds.
+
+\section{Limitations, Reproducibility, and Conclusion}
+\label{sec:conclusion}
+
+\subsection{Key Modeling Assumptions and Limitations}
+This simulation-only, \textbf{single-room} ($10\times 10\text{ m}$), downlink-dominant study has five explicit boundaries:
+\begin{enumerate}\setlength{\itemsep}{0.5pt}\setlength{\topsep}{1.5pt}
+    \item \textbf{Decoupled Lighting \& No Visible Flicker:} Because DC LED illumination bias stays constant while communication circuits sleep, the simulator \emph{does not model visible flicker} (IEEE~1789 driver-parasitic coupling is an unmodeled caveat, not a simulated gain). Flip suppression targets unmodeled LED driver thermal cycling and SDN/MAC signaling and re-sync overhead.
+    \item \textbf{Sleeping-AP Observability:} Evaluating links via \texttt{active\_ap\_mask=None} assumes negligible-overhead discovery beacons or Wi-Fi/IR-uplink~\cite{chen2021tcom} localization plus IMU telemetry without estimation error (shared identically by all sleep controllers).
+    \item \textbf{AR(1) Tilt Marginal Shape:} Laplace innovations in \eqref{eq:ar1} yield stationary std $7.68^\circ$ and excess kurtosis $0.2404$ (nearly Gaussian marginal vs.\ pure Laplace $3.0$).
+    \item \textbf{Parity \& RL Scope:} \texttt{ProposedAssociator} uses \texttt{smoothed\_rate} for \texttt{Proposed-Hyst}/fair baselines vs.\ \texttt{inst\_sinr} for \texttt{Proposed-QL}, with \texttt{HYST\_HO\_MARGIN}$=1.28$ (vs.\ $1.25$) and $T_{\text{ctrl}}=0.200\text{ s}$ (unused \texttt{t\_ctrl\_s}$=0.100\text{ s}$). Equivalence of the $243$-state tabular \texttt{Proposed-QL} ablation (TOST $27/27$) does not evaluate continuous-state or deep RL.
+    \item \textbf{Out-of-Scope Layers:} Physical LiFi hardware testbeds, TCP/UDP ns-3 stacks, IR uplink power, photometry, and multi-room interference are outside scope.
+\end{enumerate}
+
+\subsection{Reproducibility and Artifact Verification}
+All confirmatory numbers, tables, and figures derive programmatically from frozen tag \texttt{v0.6.3-week6-final} (\texttt{v0.6.2-code-frozen} code, $47/47$ unit tests, \texttt{outputs/qtable\_week4.npy} SHA-256 \texttt{d7fec7d701dbeb6d\allowbreak 8aace741c25881b4\allowbreak 543fed02e7d15c18\allowbreak 0217e26906b6045d}) with strict separation of dev ($200$--$214$) and test ($300$--$314$) seeds.
+
+\subsection{Conclusion}
+Static flat-receiver HLWNet models severely understate real optical volatility: 3D tilt and blockage drive $11.29\text{ HO/s}$ and $36.86\%$ outage even at $0\text{ m/s}$, while decoupled Nighttime LED bias absorbs $57.8\%$--$74.8\%$ of total power. Across $27$ locked test points, \texttt{ProposedAssociator} delivers the primary handover ($-25.1\%$ to $-50.2\%$, $27/27$) and pedestrian outage ($-3.0$ to $-9.0\text{ pp}$, $\le 2.5\text{ m/s}$) gains, and $\mathcal{O}(NU)$ \texttt{Proposed-Hyst} adds $+31.54\%$ mean EE over \texttt{Always-On (+PA)} ($27/27$) with $+2.0\text{ pp}$ outage non-inferiority ($27/27$), while beating non-evicting guarded \texttt{Greedy-EE (+PA+G)} in EE ($24/27$) and flips ($27/27$; \texttt{P6} \textbf{NOT MET} at $20/27$). Crucially, unguarded \texttt{BB (full-cap, +PA)} wins raw $1\times$ EE, outage, and P5 across all $27/27$ points at $2.35\times$ faster AP cycling ($-44.2\%$ to $-75.5\%$ flips under \texttt{Proposed-Hyst}), with energy break-even at $k^*=49.19\times$ Daylight / $73.08\times$ Nighttime. Choosing between unguarded and dwell-guarded sleeping therefore hinges on hardware durability and signaling overhead rather than nominal $1\times$ switching energy alone.
+
+\section*{Acknowledgment and Generative AI Use Disclosure}
+% TODO: add supervisor, institutional, and funding acknowledgments before submission
+The author thanks the Faculty of Computing and Technology, University of Kelaniya, for supporting this research. \textbf{Generative AI Use Disclosure:} Generative AI tools assisted with LaTeX formatting, prose editing, audit scripting, and metadata cross-checking. All simulation code, equations, verified citations, statistical runs, and scientific claims were independently audited, executed, and verified by the author, who assumes full responsibility for this work.% TODO: verify/specify exact AI tool names and scope before submission
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

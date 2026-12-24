@@ -1,0 +1,31 @@
+\begin{table}[!t]
+\centering
+\caption{Locked Simulation, Power, Impairment, and Controller Parameters (\texttt{config.py}, \texttt{v0.6.2-code-frozen})}
+\label{tab:params}
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.25cm}>{\raggedright\arraybackslash}p{6.25cm}@{}}
+\toprule
+\textbf{Parameter Group} & \textbf{Locked Value / Setting} \\
+\midrule
+Room \& LiFi Grid & $10\times10$ m; $4\times4=16$ APs (spacing 2.5 m, FR=4) \\
+Ceiling / UE Height & $h_z=3.0$ m; $h_r=0.8$ m (sit), $1.4$ m (walk) \\
+Optical Transceiver & $\Phi_{1/2}=60^\circ$ ($m=1$), $\Psi_c=60^\circ$, $A=1$ cm$^2$, $n=1.5$ \\
+LiFi Power \& Channel & $P_{\text{opt}}=3.0$ W, $\eta_{\text{DCO}}=3$, $R_{\text{PD}}=0.53$ A/W, $B=20$ MHz \\
+Noise \& Outage Thresh. & $N_0=10^{-21}$ A$^2$/Hz, $\gamma_0=20$ dB, $R_{\min}=10$ Mbps \\
+Wi-Fi AP (Central) & 5 GHz, 40 MHz, 20 dBm, NF 7 dB, 120 Mbps cap \\
+Sitting Tilt AR(1) & $\mu=41.39^\circ$, $\sigma=7.68^\circ$, $T_c=0.373$ s; Laplace innov. ($\kappa=0.2404$) \\
+Walking Tilt AR(1) & $\mu=29.67^\circ$, $\sigma=7.78^\circ$, $T_c=0.130$ s; Gaussian innov. \\
+Markov Blockage & Nominal $\lambda_b=0.5$ s$^{-1}$, $\bar{T}_b=0.5$ s (sweep $0\times$--$3\times,1.5\times$) \\
+LED Illum. Bias ($P_{\text{illum}}$) & Daylight 0.0, Dim 4.5, Night 9.0 W/AP (0/72/144 W) \\
+4-Tier LiFi Comm. ($P_{\text{comm}}$) & DOZE 0.2, LISTEN 1.0, RED 2.8, FULL 5.0 W \\
+Trans. Energy ($E_{\text{trans}}$) & Wake 0.04--0.15 J; sleep step-down 0.01 J \\
+Wi-Fi, BH \& UE Power & Wi-Fi 2.5 / 6+4$u$ W; BH 8+0.25$N_a$ W; UE 0.5/0.8/0.1 W \\
+Handover \& Wake Delay & HHO 200 ms, VHO 500 ms; wake 50/20/10 ms (parallel) \\
+Sim. \& Control Timing & $\Delta t=0.010$ s, $T_{\text{ctrl}}=0.200$ s (unused \texttt{t\_ctrl\_s}=0.100 s), 30 s, seeds 300--314 \\
+Proposed-Hyst / PA & Win=4 ($\alpha=0.55$), persist 0.4/0.6/1.0 s, dwell 2.0/1.2 s \\
+HO Margins \& Wi-Fi Cap & \texttt{HYST\_HO\_MARGIN}=1.28 (vanilla 1.25), wake 1.32, Wi-Fi cap 0.75 \\
+\bottomrule
+\end{tabular}
+\end{table}
