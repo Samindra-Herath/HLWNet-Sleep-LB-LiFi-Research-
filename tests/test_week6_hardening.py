@@ -826,7 +826,7 @@ class TestFreezeGuardAndStatsPipeline:
     def test_plot_week6_figures_from_csvs_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Phase 5 check: figure script renders all 5 IEEE vector PDFs & PNGs from CSVs only."""
+        """Phase 5 / v0.6.2 check: figure script renders all 6 IEEE vector PDFs & PNGs from CSVs only."""
         import re
         import plot_week6_figures
         import run_experiments
@@ -836,7 +836,38 @@ class TestFreezeGuardAndStatsPipeline:
 
         monkeypatch.setattr(run_experiments, "run_week6_episode", _forbid_sim)
 
+        # Fix 4: verify single canonical display-name map and forbid plain "Proposed-QL"
+        expected_display_names = {
+            "Always-On",
+            "Always-On (+PA)",
+            "Random-Sleep",
+            "BB (half-cap)",
+            "BB (full-cap)",
+            "BB (full-cap, +PA)",
+            "Greedy-EE",
+            "Greedy-EE (+PA+G)",
+            "Proposed-Hyst",
+            "Proposed-QL (Guard)",
+            "Proposed-QL (No Guard)",
+        }
+        assert set(plot_week6_figures.CONTROLLER_DISPLAY_NAME.values()) == expected_display_names
+        assert "Proposed-QL" not in plot_week6_figures.CONTROLLER_DISPLAY_NAME.values()
+        assert plot_week6_figures.display_name("Proposed-QL") == "Proposed-QL (Guard)"
+
+        # Fix 1: verify automatic manifest-driven provenance stamp (never hard-coded)
         dev_dir = ROOT_DIR / "outputs" / "week6_dev"
+        dev_tag = plot_week6_figures.build_manifest_tag(dev_dir)
+        assert "Dev seeds 200–214 (n=15)" in dev_tag
+
+        synth_dir = tmp_path / "synth_test"
+        synth_dir.mkdir()
+        (synth_dir / "week6_run_manifest.json").write_text(
+            '{"partition": "test", "seeds": [300, 301, 302], "git_tag": "v0.6.2-code-frozen", "git_commit": "abc1234"}',
+            encoding="utf-8",
+        )
+        assert plot_week6_figures.build_manifest_tag(synth_dir) == "Test seeds 300–302 (n=3) | v0.6.2-code-frozen"
+
+        # Render all 6 figures from dev CSVs only into tmp_path
         out_fig_dir = tmp_path / "figs"
         generated = plot_week6_figures.generate_all_figures(
             dev_dir, fig_dir=out_fig_dir, no_suptitle=True
@@ -847,8 +878,9 @@ class TestFreezeGuardAndStatsPipeline:
             ("fig3_outage_p5_sweeps", 7.15),
             ("fig4_holm_heatmap", 7.15),
             ("fig5_appendix_switching_cost", 3.50),
+            ("fig6_outage_causes", 7.15),
         ]
-        assert len(generated) == 10  # 5 PDFs + 5 PNGs
+        assert len(generated) == 12  # 6 PDFs + 6 PNGs
         for stem, exp_w in expected_stems:
             pdf_p = out_fig_dir / f"{stem}.pdf"
             png_p = out_fig_dir / f"{stem}.png"

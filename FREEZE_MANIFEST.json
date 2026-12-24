@@ -1,6 +1,6 @@
 {
   "schema_version": "week6_freeze_manifest_v1",
-  "target_tag": "v0.6.1-code-frozen",
+  "target_tag": "v0.6.2-code-frozen",
   "pre_freeze_code_commit": "0a020602d935c7b27c3236a2453bd884d5c9beac",
   "v0_5_week5_locked_ancestor": true,
   "primary_controller": "Proposed-Hyst",
@@ -20,12 +20,13 @@
     "run_experiments.py": "85f294c4cb84a00464c1e6f64a35c12b2a40eef50eb9f25e66eacfd71c6d9c37",
     "run_week6_diagnostics.py": "ef3468f7702443167c02476e052d02c73d4db3be1d30eb903e8ed447154b5090",
     "analyze_week6_stats.py": "0164d40734b08e546b582fdede8ce55aa7522505b1219fcbcadd5b2d3165f2de",
-    "plot_week6_figures.py": "4a71acb888c0a6754e7a2f98e9070459093283b8300b62b444c96ea060d39a83",
-    "PREREGISTRATION_WEEK6.md": "97b0fdfe7bcdad392b9d6960205d2e2cadf8b6763bcf84085b188fca4243952d",
+    "plot_week6_figures.py": "94874c6c5891bb4f4b235e62884d8818bd97dcb72017855f32023316a3cb4ac5",
+    "PREREGISTRATION_WEEK6.md": "743085428a77acbd6f14c6a415848515530f32d8bc4b8bcdb55447d0191d75d3",
+    "CHANGELOG_WEEK6.md": "d0c30b8e09ba5cf016eff4340d5cc26df26fbd5612290b18752185df79652016",
     "outputs/qtable_week4.npy": "d7fec7d701dbeb6d8aace741c25881b4543fed02e7d15c180217e26906b6045d",
     "tests/test_week5_validation.py": "9c05a52a3519897fc7894ea35eee5e83bb5e947c34f4b825552b9adac3240cc2",
     "tests/test_week6_runner.py": "0da94df48053e8c6fdda6d2f7e7f53a3fbed625f457dde8e538fd99951d4ec84",
-    "tests/test_week6_hardening.py": "3a258c18f6c90ae982a536b28c48ace4d99ed6529920e256f16bb134e6c03d50",
+    "tests/test_week6_hardening.py": "20ba7472f4062a69d5ca59f8094feb6c70a12a71c5c18a35867fcd1b4c3b22a0",
     "tests/test_wake_latency.py": "3ef7be7d9f3c5ce7068c353b6b2c0f82aae7748e74bdf90fd0f7b0624fa7a8b0"
   },
   "dev_manifests": {
@@ -82,5 +83,8 @@
     "scipy": "1.17.1",
     "matplotlib": "3.11.2",
     "pytest": "9.2.0"
-  }
+  },
+  "supersedes_tag": "v0.6.1-code-frozen",
+  "prior_freeze_commit": "6cdeadae10d8c664ca4b988e2096a90b7bc8ec90",
+  "update_scope": "presentation and metric-definition update only (Fixes 1-6 in plot_week6_figures.py, fig6_outage_causes, PREREGISTRATION_WEEK6.md \u00a7Metrics, CHANGELOG_WEEK6.md); model, controllers, runner, diagnostics, Q-table, and M=216 statistical tests bit-identical to v0.6.1-code-frozen"
 }

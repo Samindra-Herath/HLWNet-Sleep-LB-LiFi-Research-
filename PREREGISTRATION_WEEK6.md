@@ -1,11 +1,11 @@
-# Week 6 Pre-Registration Protocol — `hlwnet_sleep_lb` (`v0.6.1-code-frozen`)
+# Week 6 Pre-Registration Protocol — `hlwnet_sleep_lb` (`v0.6.2-code-frozen`)
 
 **Project:** Energy-Efficient AP-Sleep Load Balancing for Orientation- and Blockage-Prone Hybrid LiFi/Wi-Fi Networks (`hlwnet_sleep_lb`)  
-**Pre-Registration Status:** Pre-freeze specification (Option A confirmed at Gate 1; locked at annotated tag `v0.6.1-code-frozen` prior to running test seeds `300–314`).  
+**Pre-Registration Status:** Pre-freeze specification (Option A confirmed at Gate 1; initially frozen at `v0.6.1-code-frozen`, updated with presentation and exact metric definitions at `v0.6.2-code-frozen` prior to running test seeds `300–314`; see `CHANGELOG_WEEK6.md`).  
 **Locked Simulator Base:** Ancestor tag `v0.5-week5-locked` (16 LiFi APs, FR=4 + 1 Wi-Fi AP, $\Delta t = 10\text{ ms}$, $T_{\text{ctrl}} = 200\text{ ms}$). Locked physics, power, metrics, frozen Q-table (`outputs/qtable_week4.npy`, SHA-256 `d7fec7d701dbeb6d8aace741c25881b4543fed02e7d15c180217e26906b6045d`), and `tests/test_week5_validation.py` are strictly unmodified.
 
 > [!IMPORTANT]
-> **Blinding & Data Integrity Guarantee:** Test seeds `300–314` have **never** been executed, loaded, or inspected at the time of authoring and freezing this protocol. All reference diagnostics reported below originate exclusively from the development partition (`outputs/week6_dev/`, seeds `200–214`, $n = 15$, $30\text{ s}$ per episode). Final manuscript tables, figures, and claim evaluations will be auto-generated strictly from locked test seeds `300–314` via `analyze_week6_stats.py` and `plot_week6_figures.py`.
+> **Blinding & Data Integrity Guarantee:** Test seeds `300–314` have **never** been executed, loaded, or inspected at the time of authoring and freezing this protocol (`v0.6.1-code-frozen` and `v0.6.2-code-frozen`). The $M = 216$ primary Holm-Bonferroni tests (`P1–P8`), the $+2.0\text{ pp}$ outage non-inferiority margin, the $\pm 3.0\%$ secondary TOST margin, all pass thresholds, all simulator/controller modules, and the frozen 27-point deduplication mapping are **100% unchanged from `v0.6.1-code-frozen`**. All reference diagnostics reported below originate exclusively from the development partition (`outputs/week6_dev/`, seeds `200–214`, $n = 15$, $30\text{ s}$ per episode). Final manuscript tables, figures, and claim evaluations will be auto-generated strictly from locked test seeds `300–314` via `analyze_week6_stats.py` and `plot_week6_figures.py`.
 
 ---
 
@@ -40,6 +40,27 @@ Common Random Numbers (CRN) are guaranteed per `(operating_point, seed)` across 
   8. `Greedy-EE (+Prop. Assoc + Guards)` (centralized greedy EE search equipped with `ProposedAssociator(order_by="smoothed_rate")`, dwell timers, and 1.0 s idle-grace guard)
   9. `Proposed-Hyst` (**Primary Controller**)
   10. `Proposed-QL` (**Secondary Learned Controller**)
+
+---
+
+## Metrics (`§Metrics`)
+
+All reported episode metrics are computed deterministically inside `StreamingMetrics` (`metrics.py`) and `OutageCauseTracker` (`run_experiments.py`) over a simulated episode of duration $T_{\text{sim}} = N_{\text{ticks}} \Delta t$ ($N_{\text{ticks}} = 3000$, $\Delta t = 0.010\text{ s}$, $T_{\text{sim}} = 30.0\text{ s}$) with $U$ mobile users and $N_{\text{AP}} = 16$ LiFi APs plus 1 Wi-Fi AP.
+
+> **Invariance Statement (`v0.6.2-code-frozen`):** The $M = 216$ primary Holm-Bonferroni tests (`P1–P8`), the $+2.0\text{ pp}$ outage non-inferiority margin, the $\pm 3.0\%$ secondary TOST equivalence margin, all pass-count thresholds, all model/controller implementations, and `FROZEN_DEDUP_MAPPING` are **strictly unchanged from `v0.6.1-code-frozen`**.
+
+| Metric (CSV Column) | Sample Unit | Exact Mathematical Definition | Code Locations |
+| :--- | :--- | :--- | :--- |
+| **`outage_pct`** | **Per user-tick** ($N_{\text{ticks}} \times U$) | $100 \times \frac{1}{N_{\text{ticks}} U} \sum_{t=1}^{N_{\text{ticks}}} \sum_{u=1}^{U} \mathbb{I}\!\left[r_{u,t} < R_{\min}\right]$, where $r_{u,t}$ is delivered rate on 10 ms physics tick $t$ (zeroed during HHO, VHO, and AP wake-up blackouts) and $R_{\min} = \text{MIN\_USER\_RATE\_MBPS} = 10.0\text{ Mbps}$. | `config.py` (`MIN_USER_RATE_MBPS`), `metrics.py:76,106,126`, `run_experiments.py:880-881,908,944` |
+| **6-Cause Outage Breakdown** (`outage_hho_pct`, `outage_vho_pct`, `outage_wakeup_pct`, `outage_lifi_link_loss_pct`, `outage_wifi_cap_pct`, `outage_lifi_cap_pct`) | **Per user-tick** ($N_{\text{ticks}} \times U$) | Mutually exclusive partition of every outage user-tick ($r_{u,t} < 10.0\text{ Mbps}$) under strict priority order: **(1) HHO** (`ue_hho_rem_s[u] > 1e-12`, 200 ms) $\succ$ **(2) VHO** (`ue_vho_rem_s[u] > 1e-12`, 500 ms) $\succ$ **(3) AP Wake-Up** (`assoc[u] >= 0` and `ap_wakeup_rem_s[ap] > 1e-12`, 10–50 ms) $\succ$ **(4) LiFi Link Loss** (`assoc[u] >= 0` and `sinr < 20 dB` or `tier < REDUCED_CAP`) $\succ$ **(5) Wi-Fi Cap** (`assoc[u] == -1`, airtime shortfall) $\succ$ **(6) LiFi Cap** (remaining valid LiFi TDMA / reduced-cap shortfall). Exact sum conservation $|\sum_{k=1}^{6} \text{cause}_k - \text{outage\_pct}| < 10^{-9}$ is asserted on every episode. | `OutageCauseTracker` in `run_experiments.py:216-331`, conservation assert `run_experiments.py:912-917` |
+| **`p5_throughput_mbps`** | **Per-user episode time-average** (length-$U$ vector) | Let $\bar{R}_u = \frac{1}{10^6 T_{\text{sim}}} \sum_{t=1}^{N_{\text{ticks}}} r_{u,t}\cdot 10^6 \Delta t$ (Mbps) be user $u$'s episode time-averaged delivered throughput ($u = 1, \dots, U$). Then $\text{P5} = \mathrm{percentile}_{5}(\{\bar{R}_1, \dots, \bar{R}_U\})$ using NumPy's default linear interpolation (`np.percentile(per_user_avg_mbps, 5)`). | `metrics.py:66-67,104,124`, `run_experiments.py:942` |
+| **`avg_throughput_mbps`** | **Per-user episode time-average** (length-$U$ vector) | $\frac{1}{U}\sum_{u=1}^{U} \bar{R}_u$ (Mbps), arithmetic mean of the $U$ per-user episode time-averages. | `metrics.py:104,123`, `run_experiments.py:941` |
+| **`jfi`** | **Per-user episode time-average** (length-$U$ vector) | Jain's fairness index over the $U$ per-user episode time-averages: $\text{JFI} = \left(\sum_{u=1}^{U} \bar{R}_u\right)^2 \big/ \left(U \sum_{u=1}^{U} \bar{R}_u^2\right) \in (0, 1]$. | `metrics.py:94-98,104,125`, `run_experiments.py:943` |
+| **`ee_mbits_per_j`** | **Episode system ratio** | $\text{EE} = \frac{\sum_{u=1}^{U} \text{user\_bits}[u]}{10^6 \cdot E_{\text{total}}}$ (Mbits/J), where $E_{\text{total}} = \sum_{t=1}^{N_{\text{ticks}}} P_{\text{total},t}\,\Delta t$ includes decoupled LED illumination, LiFi comm., transition, Wi-Fi, backhaul, and UE power. | `metrics.py:84-90,105,108,122`, `run_experiments.py:940` |
+| **`flips_per_min`** | **Episode AP-transition rate** | $\frac{\text{total\_flips}}{T_{\text{sim}} / 60}$ (flips/min across all 16 LiFi APs), where each tick adds `power.n_flips` (number of LiFi APs whose `SleepTier` changed at tick $t > 0$; tick $t = 0$ incurs 0 flips). | `metrics.py:79,116,127`, `run_experiments.py:851-853,946` |
+| **`ho_per_s`** (`hho_per_s`, `vho_per_s`) | **Episode aggregate handover rate** | $\frac{\text{total\_hho} + \text{total\_vho}}{T_{\text{sim}}}$ (HO/s summed across all $U$ users), counting LiFi-to-LiFi horizontal handovers (`total_hho`) and LiFi$\leftrightarrow$Wi-Fi vertical handovers (`total_vho`) on ticks $t > 0$. | `metrics.py:80-81,117,131`, `run_experiments.py:855-857,948-950` |
+
+*Sample-unit reconciliation:* Because `outage_pct` measures the fraction of instantaneous 10 ms user-ticks below 10 Mbps (including 200 ms HHO / 500 ms VHO blackouts and ride-through link loss) while `p5_throughput_mbps` is the 5th percentile of 30 s per-user episode averages, a user experiencing 20–65% blackout ticks can still achieve a 30 s mean rate of 38–94 Mbps during unblocked high-rate LiFi ticks.
 
 ---
 
@@ -200,14 +221,14 @@ Manuscript abstracts, introductions, and conclusions shall follow this exact cla
 1. **Programmatic Test-Seed Lock:** Executing `run_experiments.py` or `run_week6_diagnostics.py` on any seed $\ge 300$ (`partition="test"`) invokes `check_source_tree_and_freeze_tag(require_freeze=True)` and **refuses execution** (`RuntimeError`) if:
    - any locked physics/test/Q-table file is modified;
    - `git status --porcelain` reports any modified or untracked file outside generated run directories (`outputs/week6_final/`, `outputs/week6_dev/`, `outputs/week6_smoke/`, `outputs/golden/`); or
-   - `HEAD` does not carry an **annotated** Git freeze tag (`v0.6.1-code-frozen`).
+   - `HEAD` does not carry an **annotated** Git freeze tag (`v0.6.2-code-frozen`, superseding `v0.6.1-code-frozen` for presentation and metric definitions only).
    Enforced and verified by unit tests `test_test_seed_freeze_lock_refuses_dirty_or_untagged` and `test_real_git_freeze_lock_checks_dirty_and_untagged`.
-2. **Pre-Freeze Seed-299 Smoke Verification:** Prior to tagging `v0.6.1-code-frozen`, a full $30.0\text{ s}$ smoke run on `seed = 299` across all 10 controllers and all 5 sweeps (`outputs/week6_smoke/`, deleted before final commit) must verify: `0` NaN/inf values, `0` sub-timer flips on all guarded controllers, outage-cause sum conservation error $\le 10^{-8}$, and bit-exact `outputs/qtable_week4.npy` invariance.
-3. **Cryptographic Freeze Record:** `FREEZE_MANIFEST.json` records SHA-256 digests of all simulator modules, runners, analysis/figure scripts, `outputs/qtable_week4.npy`, `FROZEN_DEDUP_MAPPING`, and this `PREREGISTRATION_WEEK6.md`, committed in `week6-prefreeze: freeze` and tagged `v0.6.1-code-frozen`.
+2. **Pre-Freeze Seed-299 Smoke Verification:** Prior to tagging `v0.6.1-code-frozen`, a full $30.0\text{ s}$ smoke run on `seed = 299` across all 10 controllers and all 5 sweeps (`outputs/week6_smoke/`, deleted before final commit) verified: `0` NaN/inf values, `0` sub-timer flips on all guarded controllers, outage-cause sum conservation error $\le 10^{-8}$, and bit-exact `outputs/qtable_week4.npy` invariance.
+3. **Cryptographic Freeze Record:** `FREEZE_MANIFEST.json` records SHA-256 digests of all simulator modules, runners, analysis/figure scripts, `outputs/qtable_week4.npy`, `FROZEN_DEDUP_MAPPING`, `CHANGELOG_WEEK6.md`, and this `PREREGISTRATION_WEEK6.md`, committed and tagged `v0.6.2-code-frozen` (keeping `v0.6.1-code-frozen` intact).
 
 ### 10.3 Post-Freeze Bug Protocol
 If a verifiable software bug is discovered *after* locked test seeds `300–314` have been executed:
 1. Do **not** silently patch and re-run on `300–314`.
 2. Publicly document the exact bug, affected files, and impact in `CHANGELOG_WEEK6.md`.
-3. Fix the bug, add a regression test, commit, and create a new annotated tag `v0.6.2-code-frozen`.
+3. Fix the bug, add a regression test, commit, and create a new annotated tag (e.g., `v0.6.3-code-frozen`).
 4. Execute the clean confirmatory run on the untouched recovery partition **`400–414`**, reporting both the disclosure and the clean `400–414` results.
