@@ -144,11 +144,13 @@ class HandoverDelayTracker:
         n_lifi_aps: int = 16,
         dt: float = 0.01,
         rng: np.random.Generator | None = None,
+        serial_wake_stacking: bool = False,
     ):
         self.n_users = n_users
         self.n_lifi_aps = n_lifi_aps
         self.dt = dt
         self.rng = rng if rng is not None else np.random.default_rng()
+        self.serial_wake_stacking = bool(serial_wake_stacking)
 
         self.ue_ho_remaining_s = np.zeros(n_users, dtype=np.float64)
         self.ap_wakeup_remaining_s = np.zeros(n_lifi_aps, dtype=np.float64)
@@ -220,9 +222,33 @@ class HandoverDelayTracker:
             interrupted[lifi_mask] |= self.ap_wakeup_remaining_s[lifi_aps] > 1e-12
         return interrupted
 
-    def advance_timers(self) -> None:
-        """Decrement active handover and wake-up timers by one physics tick."""
-        self.ue_ho_remaining_s = np.maximum(0.0, self.ue_ho_remaining_s - self.dt)
+    def advance_timers(self, ue_associations: np.ndarray | None = None) -> None:
+        """
+        Decrement active handover and wake-up timers by one physics tick.
+
+        When serial_wake_stacking=True, a UE whose associated LiFi AP is still
+        waking up (ap_wakeup_remaining_s[ap] > 0) pauses its handover countdown
+        until the AP finishes waking, yielding serial blackout = T_wake + T_handover.
+        """
+        if self.serial_wake_stacking:
+            if ue_associations is None:
+                raise ValueError(
+                    "ue_associations must be passed to advance_timers() when "
+                    "serial_wake_stacking=True."
+                )
+            waking_ue = np.zeros(self.n_users, dtype=bool)
+            lifi_mask = ue_associations >= 0
+            if np.any(lifi_mask):
+                waking_ue[lifi_mask] = (
+                    self.ap_wakeup_remaining_s[ue_associations[lifi_mask]] > 1e-12
+                )
+            self.ue_ho_remaining_s = np.where(
+                waking_ue,
+                self.ue_ho_remaining_s,
+                np.maximum(0.0, self.ue_ho_remaining_s - self.dt),
+            )
+        else:
+            self.ue_ho_remaining_s = np.maximum(0.0, self.ue_ho_remaining_s - self.dt)
         self.ap_wakeup_remaining_s = np.maximum(
             0.0, self.ap_wakeup_remaining_s - self.dt
         )

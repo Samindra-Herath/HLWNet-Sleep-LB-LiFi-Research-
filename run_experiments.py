@@ -239,6 +239,7 @@ class OutageCauseTracker:
         dt: float = 0.01,
         sinr_threshold_db: float = 20.0,
         min_rate_mbps: float | None = None,
+        serial_wake_stacking: bool = False,
     ):
         self.n_users = int(n_users)
         self.dt = float(dt)
@@ -246,6 +247,7 @@ class OutageCauseTracker:
         self.min_rate_mbps = (
             config.MIN_USER_RATE_MBPS if min_rate_mbps is None else float(min_rate_mbps)
         )
+        self.serial_wake_stacking = bool(serial_wake_stacking)
         self.ue_hho_rem_s = np.zeros(self.n_users, dtype=np.float64)
         self.ue_vho_rem_s = np.zeros(self.n_users, dtype=np.float64)
 
@@ -295,7 +297,11 @@ class OutageCauseTracker:
                 continue
 
             ap = int(ue_associations[u])
-            if self.ue_hho_rem_s[u] > 1e-12:
+            if self.serial_wake_stacking and ap >= 0 and float(ap_wakeup_remaining_s[ap]) > 1e-12:
+                # Under serial stacking (T_wake + T_ho), AP wake-up executes first while
+                # UE handover countdown is paused, so wake ticks are attributed directly to wake.
+                self.wakeup_ticks += 1
+            elif self.ue_hho_rem_s[u] > 1e-12:
                 self.hho_ticks += 1
             elif self.ue_vho_rem_s[u] > 1e-12:
                 self.vho_ticks += 1
@@ -313,10 +319,37 @@ class OutageCauseTracker:
                 if ap < 0:
                     self.unassigned_outage_ticks += 1
 
-    def advance_timers(self) -> None:
+    def advance_timers(
+        self,
+        ue_associations: np.ndarray | None = None,
+        ap_wakeup_remaining_s: np.ndarray | None = None,
+    ) -> None:
         """Decrement HHO and VHO timers alongside HandoverDelayTracker.advance_timers."""
-        self.ue_hho_rem_s = np.maximum(0.0, self.ue_hho_rem_s - self.dt)
-        self.ue_vho_rem_s = np.maximum(0.0, self.ue_vho_rem_s - self.dt)
+        if self.serial_wake_stacking:
+            if ue_associations is None or ap_wakeup_remaining_s is None:
+                raise ValueError(
+                    "ue_associations and ap_wakeup_remaining_s are required when "
+                    "serial_wake_stacking=True."
+                )
+            waking_ue = np.zeros(self.n_users, dtype=bool)
+            lifi_mask = ue_associations >= 0
+            if np.any(lifi_mask):
+                waking_ue[lifi_mask] = (
+                    ap_wakeup_remaining_s[ue_associations[lifi_mask]] > 1e-12
+                )
+            self.ue_hho_rem_s = np.where(
+                waking_ue,
+                self.ue_hho_rem_s,
+                np.maximum(0.0, self.ue_hho_rem_s - self.dt),
+            )
+            self.ue_vho_rem_s = np.where(
+                waking_ue,
+                self.ue_vho_rem_s,
+                np.maximum(0.0, self.ue_vho_rem_s - self.dt),
+            )
+        else:
+            self.ue_hho_rem_s = np.maximum(0.0, self.ue_hho_rem_s - self.dt)
+            self.ue_vho_rem_s = np.maximum(0.0, self.ue_vho_rem_s - self.dt)
 
     def summary_pct(self) -> dict[str, float]:
         """Return mutually exclusive outage cause percentages summing to outage_pct."""
@@ -742,6 +775,7 @@ def run_week6_episode(
     seed: int,
     control_interval_s: float | None = None,
     trans_energy_scale: float = 1.0,
+    serial_wake_stacking: bool = False,
 ) -> dict[str, float | int | str]:
     """
     Execute one end-to-end HLWNet episode with runtime overrides for blockage,
@@ -792,12 +826,14 @@ def run_week6_episode(
         n_lifi_aps=n_aps,
         dt=dt,
         rng=np.random.default_rng(seed + 2000),
+        serial_wake_stacking=serial_wake_stacking,
     )
     outage_causes = OutageCauseTracker(
         n_users=n_ues,
         dt=dt,
         sinr_threshold_db=cfg.optical.outage_snr_db,
         min_rate_mbps=config.MIN_USER_RATE_MBPS,
+        serial_wake_stacking=serial_wake_stacking,
     )
     metrics = StreamingMetrics(n_users=n_ues, n_lifi_aps=n_aps, dt=dt)
 
@@ -907,8 +943,11 @@ def run_week6_episode(
             n_vho=n_vho,
             wifi_cap_enforced=n_wifi_cap,
         )
-        ho.advance_timers()
-        outage_causes.advance_timers()
+        outage_causes.advance_timers(
+            ue_associations=assoc,
+            ap_wakeup_remaining_s=ho.ap_wakeup_remaining_s,
+        )
+        ho.advance_timers(ue_associations=assoc)
 
     wall_clock_s = time.perf_counter() - t0
     summary = metrics.summary()
