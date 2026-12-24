@@ -253,7 +253,7 @@ def _diag_a_worker(
 # DIAGNOSTIC B: SWITCHING-COST SENSITIVITY (1x, 5x, 15x, 25x, 50x)
 # =============================================================================
 
-DIAG_B_SCALES: list[float] = [1.0, 5.0, 15.0, 25.0, 50.0]
+DIAG_B_SCALES: list[float] = [1.0, 5.0, 15.0, 25.0, 50.0, 100.0]
 
 DIAG_B_LIGHTING: list[str] = ["daylight", "nighttime"]
 

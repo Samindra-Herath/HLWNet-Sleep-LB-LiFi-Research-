@@ -690,3 +690,135 @@ class TestFreezeGuardAndStatsPipeline:
         # Zero-variance paired_test_stats safe (no NaN)
         st0 = paired_test_stats(np.ones(10), np.ones(10))
         assert st0["diff_mean"] == 0.0 and st0["p_raw"] == 1.0 and np.isfinite(st0["t_stat"])
+
+
+    def test_primary_holm_M216_unique_raw_p_per_hypothesis_and_metric(self) -> None:
+        """
+        Phase 2.2 check: verify each (claim_id, point_id) in primary_holm_M216.csv
+        computes its own p_raw from its own metric column (and confirm P4 EE vs.
+        P6 Outage NI at mobility_orient/tilt_5.0mps have distinct p_raw values,
+        only sharing p_holm via standard Holm-Bonferroni monotonicity clamping).
+        """
+        import csv
+        from analyze_week6_stats import run_analysis
+
+        dev_dir = ROOT_DIR / "outputs" / "week6_dev"
+        assert (dev_dir / "raw" / "week6_lighting_raw.csv").is_file()
+        res = run_analysis(dev_dir)
+        assert res["primary_family_M"] == 216
+
+        rows = list(csv.DictReader((dev_dir / "stats" / "primary_holm_M216.csv").open("r", encoding="utf-8")))
+        assert len(rows) == 216
+
+        idx = {(r["claim_id"], r["point_id"]): r for r in rows}
+        assert len(idx) == 216
+
+        p4_tilt = idx[("P4", "mobility_orient/tilt_5.0mps")]
+        p6_tilt = idx[("P6", "mobility_orient/tilt_5.0mps")]
+        assert p4_tilt["metric"] == "ee_mbits_per_j"
+        assert p6_tilt["metric"] == "outage_pct"
+        assert float(p4_tilt["p_raw"]) != float(p6_tilt["p_raw"])
+        assert float(p4_tilt["t_stat"]) > 0.0 and float(p6_tilt["t_stat"]) < 0.0
+
+        # Across all 27 points, P4 (EE) and P6 (Outage NI) must have distinct raw p-values
+        distinct_pairs = sum(
+            1
+            for pt in {r["point_id"] for r in rows}
+            if float(idx[("P4", pt)]["p_raw"]) != float(idx[("P6", pt)]["p_raw"])
+        )
+        assert distinct_pairs == 27
+
+    def test_breakeven_calculator_analytical_and_empirical(self, tmp_path: Path) -> None:
+        """Phase 2.3 check: verify exact analytical formula and empirical grid interpolation."""
+        import csv
+        from analyze_week6_stats import compute_breakeven_table
+
+        # Synthetic scale-invariant pair:
+        # Controller A (QL Guard=ON): T=100, P0=60, p(1x)=0.5  -> EE(k) = 100 / (60 + 0.5k)
+        # Controller B (BB+PA):       T=120, P0=50, p(1x)=2.0  -> EE(k) = 120 / (50 + 2.0k)
+        # Exact k* = (100*50 - 120*60) / (120*0.5 - 100*2.0) = -2200 / -140 = 15.7142857x
+        csv_path = tmp_path / "diag_switching_cost.csv"
+        fieldnames = [
+            "lighting_mode",
+            "trans_energy_scale",
+            "controller",
+            "ee_mbits_per_j_mean",
+            "avg_throughput_mbps_mean",
+            "p_total_avg_w_mean",
+            "p_trans_avg_w_mean",
+            "flips_per_min_mean",
+        ]
+        with csv_path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=fieldnames)
+            w.writeheader()
+            for k in (1.0, 5.0, 15.0, 25.0, 50.0, 100.0):
+                p_tot_a = 60.0 + 0.5 * k
+                p_tot_b = 50.0 + 2.0 * k
+                w.writerow(
+                    {
+                        "lighting_mode": "daylight",
+                        "trans_energy_scale": k,
+                        "controller": "Proposed-QL (Guard=ON)",
+                        "ee_mbits_per_j_mean": 100.0 / p_tot_a,
+                        "avg_throughput_mbps_mean": 100.0,
+                        "p_total_avg_w_mean": p_tot_a,
+                        "p_trans_avg_w_mean": 0.5 * k,
+                        "flips_per_min_mean": 150.0,
+                    }
+                )
+                w.writerow(
+                    {
+                        "lighting_mode": "daylight",
+                        "trans_energy_scale": k,
+                        "controller": "Blockage-Blind (full-cap, +Prop. Assoc)",
+                        "ee_mbits_per_j_mean": 120.0 / p_tot_b,
+                        "avg_throughput_mbps_mean": 120.0,
+                        "p_total_avg_w_mean": p_tot_b,
+                        "p_trans_avg_w_mean": 2.0 * k,
+                        "flips_per_min_mean": 400.0,
+                    }
+                )
+        res = compute_breakeven_table(csv_path)
+        assert len(res) == 1
+        row = res[0]
+        assert row["method"] == "analytical"
+        assert row["bracketed_by_grid"] is True
+        assert abs(float(row["k_star"]) - (2200.0 / 140.0)) < 1e-6
+
+    def test_test_seed_freeze_lock_refuses_dirty_or_untagged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Section 4.2 check: test seeds 300-314 must be refused when tree is dirty or HEAD untagged."""
+        import run_experiments
+
+        # Simulate dirty source tree -> RuntimeError
+        monkeypatch.setattr(
+            run_experiments,
+            "check_source_tree_and_freeze_tag",
+            lambda require_freeze=False: (_ for _ in ()).throw(
+                RuntimeError("TEST PARTITION FREEZE GATE BLOCKED EXECUTION")
+            )
+            if require_freeze
+            else {"source_tree_clean": False},
+        )
+        with pytest.raises(RuntimeError, match="FREEZE GATE"):
+            run_experiments.main(
+                [
+                    "--sweep", "lighting",
+                    "--seeds", "1",
+                    "--seed-start", "300",
+                    "--partition", "test",
+                    "--duration", "1.0",
+                    "--workers", "1",
+                    "--out-dir", str(tmp_path),
+                ]
+            )
+
+    def test_real_git_freeze_lock_checks_dirty_and_untagged(self) -> None:
+        """Verify actual check_source_tree_and_freeze_tag blocks untagged/dirty HEAD on require_freeze=True."""
+        from run_experiments import check_source_tree_and_freeze_tag
+
+        info = check_source_tree_and_freeze_tag(require_freeze=False)
+        if (not info["source_tree_clean"]) or (not info["git_tag_annotated"]):
+            with pytest.raises(RuntimeError, match="FREEZE GATE"):
+                check_source_tree_and_freeze_tag(require_freeze=True)

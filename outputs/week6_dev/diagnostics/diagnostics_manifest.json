@@ -1,6 +1,6 @@
 {
-  "git_commit": "49c229d",
-  "git_tag": "v0.6-week6-results",
+  "git_commit": "b0be76b",
+  "git_tag": "",
   "source_tree_clean": false,
   "locked_files_clean": true,
   "partition": "dev",
@@ -22,5 +22,5 @@
     214
   ],
   "duration_s": 30.0,
-  "diag_switching_cost_rows": 70
+  "diag_switching_cost_rows": 84
 }

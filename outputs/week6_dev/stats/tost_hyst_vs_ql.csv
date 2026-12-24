@@ -1,4 +1,4 @@
-point_id,lighting_mode,blockage_level,n_ues,n_seeds,ee_ql_mean,ee_hyst_mean,margin_pct,rel_mean_pct,rel_ci90_low_pct,rel_ci90_high_pct,t_low,p_low,t_high,p_high,p_tost,equivalent
+point_id,lighting_mode,blockage_level,n_ues,n_seeds,ee_ql_mean,ee_primary_mean,margin_pct,rel_mean_pct,rel_ci90_low_pct,rel_ci90_high_pct,t_low,p_low,t_high,p_high,p_tost,equivalent
 lighting/daylight,daylight,nominal,10,15,13.696758,13.652581,3.000000,0.366633,-0.648049,1.381315,5.843886,2.13203e-05,-4.571063,0.000217916,0.000217916,True
 lighting/partial_dimming,partial_dimming,nominal,10,15,6.736950,6.769036,3.000000,-0.446218,-1.087336,0.194899,7.015878,3.04651e-06,-9.467627,9.1576e-08,3.04651e-06,True
 lighting/nighttime,nighttime,nominal,10,15,4.465454,4.490321,3.000000,-0.527301,-1.191429,0.136827,6.557757,6.37338e-06,-9.354627,1.06031e-07,6.37338e-06,True

@@ -1517,6 +1517,18 @@ class HysteresisSleepLBController(BaseSleepLBController):
          drops before triggering 200 ms HHO, 500 ms VHO, or AP sleep).
       3. Minimum AP sleep/wake dwell (hold) timers (eliminates sub-timer flips).
       4. Wi-Fi congestion-aware load-balancing check (enforces airtime cap).
+
+    Note on transition-energy sensitivity (Phase 2.1 audit):
+      This controller intentionally tracks achieved system EE via an EWMA
+      (`self.running_sys_ee`) using control-interval amortized power
+      `ctrl_power_w = (p_total - p_trans) + (p_trans * dt) / T_ctrl` to gate
+      marginal-EE AP wakes and FULL_ACTIVE -> REDUCED_CAP transitions. Because
+      `p_trans` scales with `power_model.trans_energy_mat`, scaling transition
+      energy in Diagnostic B slightly lowers `ref_sys_ee` in Daylight (~0.2%
+      throughput shift from 1x to 50x), making Proposed-Hyst mildly cost-aware
+      in Daylight (and constant in Nighttime where illumination dominates).
+      Switching-cost break-even k* for Proposed-Hyst is therefore computed via
+      empirical grid interpolation (with the 1x analytical k* labelled approximate).
     """
 
     name = "Proposed-Hyst"
