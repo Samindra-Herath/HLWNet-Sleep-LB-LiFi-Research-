@@ -1,14 +1,21 @@
 """
 plot_week6_figures.py
-IEEE Transactions two-column camera-ready figure generator for Week 6
-Monte Carlo sweeps of the hlwnet_sleep_lb Hybrid LiFi/Wi-Fi simulator.
+IEEE Transactions single- and double-column camera-ready vector figure generator
+for Week 6 Pre-Freeze -> v0.6.1-code-frozen (and locked test seeds 300-314).
 
-Generates up to 4 figures (both vector .pdf and 600 dpi .png) into
-{out_dir}/figures/ from existing summary CSVs in {out_dir}/summary/:
-  1. fig1_ambient_lighting_rq2.{pdf,png}
-  2. fig2_blockage_sweep_rq1.{pdf,png}
-  3. fig3_orientation_mobility_rq1_rq3.{pdf,png}
-  4. fig4_user_density_rq3.{pdf,png}
+Reads EXCLUSIVELY from CSV files in {out_dir}/ (zero simulator execution):
+  - {out_dir}/summary/week6_*_summary.csv
+  - {out_dir}/stats/primary_holm_M216.csv
+  - {out_dir}/diagnostics/diag_switching_cost.csv
+  - {out_dir}/diagnostics/diag_breakeven.csv
+
+Generates 5 publication-grade figures (both embedded-TrueType vector .pdf and
+600 dpi .png) into {fig_dir} (default: {out_dir}/figures/):
+  1. fig1_ee_vs_lighting.{pdf,png}          [IEEE double-col 7.15 x 3.85 in]
+  2. fig2_ee_flip_tradeoff.{pdf,png}        [IEEE double-col 7.15 x 3.55 in]
+  3. fig3_outage_p5_sweeps.{pdf,png}        [IEEE double-col 7.15 x 4.90 in]
+  4. fig4_holm_heatmap.{pdf,png}            [IEEE double-col 7.15 x 3.65 in]
+  5. fig5_appendix_switching_cost.{pdf,png} [IEEE single-col 3.50 x 5.05 in]
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from matplotlib.patches import Rectangle
+from matplotlib.patches import Patch, Rectangle
 import numpy as np
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -31,80 +38,97 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import config
+from analyze_week6_stats import FROZEN_DEDUP_MAPPING, PRIMARY_HYPOTHESES
 
 
 # =============================================================================
-# GLOBAL IEEE PUBLICATION STYLE & FIXED CONTROLLER IDENTITY
+# GLOBAL IEEE PUBLICATION STYLE & 10-CONTROLLER VISUAL IDENTITY
 # =============================================================================
 
 CONTROLLERS: list[str] = [
     "Always-On",
+    "Always-On (+Prop. Assoc)",
     "Random-Sleep",
-    "Blockage-Blind",
+    "Blockage-Blind (half-cap)",
+    "Blockage-Blind (full-cap)",
+    "Blockage-Blind (full-cap, +Prop. Assoc)",
     "Greedy-EE",
+    "Greedy-EE (+Prop. Assoc + Guards)",
     "Proposed-Hyst",
     "Proposed-QL",
 ]
 
-SHORT_CTRL_LABELS: dict[str, str] = {
-    "Always-On": "Always-\nOn",
-    "Random-Sleep": "Random-\nSleep",
-    "Blockage-Blind": "Blockage-\nBlind",
-    "Greedy-EE": "Greedy-\nEE",
-    "Proposed-Hyst": "Prop.-\nHyst",
-    "Proposed-QL": "Prop.-\nQL",
+SHORT_LABELS: dict[str, str] = {
+    "Always-On": "Always-On",
+    "Always-On (+Prop. Assoc)": "Always-On (+PA)",
+    "Random-Sleep": "Random-Sleep",
+    "Blockage-Blind (half-cap)": "BB (half-cap)",
+    "Blockage-Blind (full-cap)": "BB (full-cap)",
+    "Blockage-Blind (full-cap, +Prop. Assoc)": "BB (full, +PA)",
+    "Greedy-EE": "Greedy-EE",
+    "Greedy-EE (+Prop. Assoc + Guards)": "Greedy (+PA+G)",
+    "Proposed-Hyst": "Proposed-Hyst",
+    "Proposed-QL": "Proposed-QL",
+    "Proposed-QL (Guard=ON)": "Prop.-QL (Guard)",
+    "Proposed-QL (No Guard)": "Prop.-QL (No Guard)",
 }
 
 CONTROLLER_STYLE: dict[str, dict[str, object]] = {
-    "Always-On":      {"color": "#1f77b4", "marker": "o", "linestyle": "-",  "linewidth": 1.3, "markersize": 4.2, "zorder": 3},
-    "Random-Sleep":   {"color": "#7f7f7f", "marker": "x", "linestyle": ":",  "linewidth": 1.3, "markersize": 4.6, "zorder": 3},
-    "Blockage-Blind": {"color": "#d95f02", "marker": "s", "linestyle": "--", "linewidth": 1.3, "markersize": 4.0, "zorder": 4},
-    "Greedy-EE":      {"color": "#1b9e77", "marker": "^", "linestyle": "-.", "linewidth": 1.3, "markersize": 4.4, "zorder": 4},
-    "Proposed-Hyst":  {"color": "#7570b3", "marker": "D", "linestyle": "-",  "linewidth": 1.8, "markersize": 4.3, "zorder": 5},
-    "Proposed-QL":    {"color": "#e7298a", "marker": "*", "linestyle": "--", "linewidth": 1.8, "markersize": 5.8, "zorder": 6},
+    "Always-On":                              {"color": "#74add1", "marker": "o", "linestyle": ":",  "linewidth": 1.15, "markersize": 3.8, "zorder": 3},
+    "Always-On (+Prop. Assoc)":               {"color": "#1f77b4", "marker": "v", "linestyle": "-",  "linewidth": 1.35, "markersize": 4.0, "zorder": 4},
+    "Random-Sleep":                           {"color": "#969696", "marker": "x", "linestyle": ":",  "linewidth": 1.10, "markersize": 4.2, "zorder": 2},
+    "Blockage-Blind (half-cap)":              {"color": "#fdb863", "marker": "s", "linestyle": ":",  "linewidth": 1.15, "markersize": 3.7, "zorder": 3},
+    "Blockage-Blind (full-cap)":              {"color": "#e66101", "marker": "s", "linestyle": "--", "linewidth": 1.30, "markersize": 3.9, "zorder": 4},
+    "Blockage-Blind (full-cap, +Prop. Assoc)": {"color": "#b2182b", "marker": "P", "linestyle": "-.", "linewidth": 1.50, "markersize": 4.5, "zorder": 5},
+    "Greedy-EE":                              {"color": "#66c2a5", "marker": "^", "linestyle": ":",  "linewidth": 1.20, "markersize": 4.0, "zorder": 3},
+    "Greedy-EE (+Prop. Assoc + Guards)":      {"color": "#1b7837", "marker": "^", "linestyle": "-.", "linewidth": 1.45, "markersize": 4.2, "zorder": 5},
+    "Proposed-Hyst":                          {"color": "#542788", "marker": "D", "linestyle": "-",  "linewidth": 1.85, "markersize": 4.2, "zorder": 6},
+    "Proposed-QL":                            {"color": "#e7298a", "marker": "*", "linestyle": "--", "linewidth": 1.65, "markersize": 5.6, "zorder": 7},
+    "Proposed-QL (Guard=ON)":                 {"color": "#e7298a", "marker": "*", "linestyle": "--", "linewidth": 1.50, "markersize": 5.3, "zorder": 7},
+    "Proposed-QL (No Guard)":                 {"color": "#7f7f7f", "marker": "X", "linestyle": ":",  "linewidth": 1.25, "markersize": 4.3, "zorder": 4},
 }
 
-FIGSIZE_IEEE = (7.15, 4.9)
+IEEE_DOUBLE_W = 7.15  # 181.6 mm IEEE Transactions two-column width
+IEEE_SINGLE_W = 3.50  # 88.9 mm IEEE Transactions single-column width
 BAR_EDGE_COLOR = "#222222"
-BAR_EDGE_WIDTH = 0.5
+BAR_EDGE_WIDTH = 0.45
 
 
 def configure_ieee_style() -> None:
     """Configure Matplotlib rcParams for camera-ready IEEE Transactions figures."""
     plt.rcParams.update(
         {
-            "figure.figsize": FIGSIZE_IEEE,
             "font.family": "serif",
             "font.serif": ["Times New Roman", "STIXGeneral", "DejaVu Serif"],
             "mathtext.fontset": "stix",
-            "font.size": 8.5,
-            "axes.labelsize": 8.5,
-            "axes.titlesize": 9.0,
-            "legend.fontsize": 7.5,
-            "xtick.labelsize": 7.5,
-            "ytick.labelsize": 7.5,
+            "font.size": 8.0,
+            "axes.labelsize": 8.0,
+            "axes.titlesize": 8.5,
+            "legend.fontsize": 6.8,
+            "xtick.labelsize": 7.2,
+            "ytick.labelsize": 7.2,
             "axes.unicode_minus": True,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
-            "axes.linewidth": 0.7,
-            "xtick.major.width": 0.6,
-            "ytick.major.width": 0.6,
+            "axes.linewidth": 0.65,
+            "xtick.major.width": 0.55,
+            "ytick.major.width": 0.55,
             "xtick.direction": "out",
             "ytick.direction": "out",
             "axes.axisbelow": True,
             "axes.grid": True,
             "grid.alpha": 0.25,
             "grid.linestyle": "--",
-            "grid.linewidth": 0.5,
+            "grid.linewidth": 0.45,
             "axes.spines.top": True,
             "axes.spines.right": True,
-            "errorbar.capsize": 2.2,
+            "errorbar.capsize": 2.0,
         }
     )
 
 
 def _load_summary_csv(path: Path) -> list[dict[str, object]]:
-    """Load a Week 6 summary CSV into a list of typed dictionaries."""
+    """Load a Week 6 summary CSV into typed dictionaries."""
     str_cols = {
         "sweep",
         "setting_label",
@@ -117,8 +141,7 @@ def _load_summary_csv(path: Path) -> list[dict[str, object]]:
     int_cols = {"n_ues", "n_seeds"}
     rows: list[dict[str, object]] = []
     with path.open("r", newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for rec in reader:
+        for rec in csv.DictReader(f):
             parsed: dict[str, object] = {}
             for k, v in rec.items():
                 if k in str_cols:
@@ -131,74 +154,16 @@ def _load_summary_csv(path: Path) -> list[dict[str, object]]:
     return rows
 
 
-def _index_summary(
-    rows: list[dict[str, object]],
-) -> dict[tuple[str, str], dict[str, object]]:
-    """Index summary rows by (setting_label, controller)."""
+def _index_summary(rows: list[dict[str, object]]) -> dict[tuple[str, str], dict[str, object]]:
     return {(str(r["setting_label"]), str(r["controller"])): r for r in rows}
-
-
-def _controller_legend_handles() -> list[Line2D]:
-    """Create canonical 6-controller handles for shared figure-level legends."""
-    handles: list[Line2D] = []
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        handles.append(
-            Line2D(
-                [0],
-                [0],
-                color=str(st["color"]),
-                marker=str(st["marker"]),
-                linestyle=str(st["linestyle"]),
-                linewidth=float(st["linewidth"]),
-                markersize=float(st["markersize"]),
-                label=ctrl,
-            )
-        )
-    return handles
 
 
 def _seed_label(n_seeds: int) -> str:
     return f"n={n_seeds} seed" if n_seeds == 1 else f"n={n_seeds} seeds"
 
 
-def _add_suptitle_and_shared_legend(
-    fig: plt.Figure,
-    title: str,
-    no_suptitle: bool = False,
-) -> None:
-    """
-    Place optional suptitle at the top and a 3x2 shared controller legend cleanly
-    above the subplot grid, reserving constrained-layout headroom with zero overlap.
-    """
-    engine = fig.get_layout_engine()
-    if no_suptitle:
-        if engine is not None:
-            engine.set(rect=(0.0, 0.0, 1.0, 0.90))
-        legend_y = 0.985
-    else:
-        if engine is not None:
-            engine.set(rect=(0.0, 0.0, 1.0, 0.855))
-        fig.suptitle(title, y=0.985, fontsize=9.5, fontweight="bold")
-        legend_y = 0.945
-
-    fig.legend(
-        handles=_controller_legend_handles(),
-        loc="upper center",
-        bbox_to_anchor=(0.5, legend_y),
-        ncol=3,
-        frameon=True,
-        framealpha=0.96,
-        edgecolor="#bbbbbb",
-        fancybox=False,
-        handlelength=2.2,
-        columnspacing=1.4,
-        borderpad=0.32,
-    )
-
-
 def _save_figure(fig: plt.Figure, fig_dir: Path, stem: str) -> list[Path]:
-    """Save a figure at exact IEEE width as both vector PDF and 600 dpi PNG."""
+    """Save figure at exact IEEE dimensions as vector PDF + 600 dpi PNG."""
     fig_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = fig_dir / f"{stem}.pdf"
     png_path = fig_dir / f"{stem}.png"
@@ -209,10 +174,10 @@ def _save_figure(fig: plt.Figure, fig_dir: Path, stem: str) -> list[Path]:
 
 
 # =============================================================================
-# FIGURE 1: AMBIENT LIGHTING & DECOUPLED ILLUMINATION (RQ2)
+# FIGURE 1: EE VS. AMBIENT LIGHTING & NIGHTTIME POWER DECOMPOSITION (DOUBLE-COL)
 # =============================================================================
 
-def plot_fig1_ambient_lighting(
+def plot_fig1_ee_vs_lighting(
     summary_path: Path,
     fig_dir: Path,
     no_suptitle: bool = False,
@@ -221,256 +186,808 @@ def plot_fig1_ambient_lighting(
     idx = _index_summary(rows)
     n_seeds = int(rows[0]["n_seeds"]) if rows else 0
 
-    fig, axes = plt.subplots(2, 2, figsize=FIGSIZE_IEEE, layout="constrained")
-    for a in axes.ravel():
-        a.set_axisbelow(True)
+    present_ctrls = [c for c in CONTROLLERS if ("daylight", c) in idx]
 
-    x_ctrl = np.arange(len(CONTROLLERS), dtype=float)
-    short_names = [SHORT_CTRL_LABELS[c] for c in CONTROLLERS]
+    fig, (ax_a, ax_b) = plt.subplots(
+        1,
+        2,
+        figsize=(IEEE_DOUBLE_W, 3.85),
+        gridspec_kw={"width_ratios": [1.32, 1.0]},
+        layout="constrained",
+    )
+    ax_a.set_axisbelow(True)
+    ax_b.set_axisbelow(True)
 
-    # (a) System Energy Efficiency vs. Lighting Mode
-    ax = axes[0, 0]
+    # (a) Grouped bars: EE vs. Lighting Mode (all 10 controllers, 95% CI)
     modes = ["daylight", "partial_dimming", "nighttime"]
     mode_labels = ["Daylight\n(0 W LED)", "Partial Dim.\n(72 W LED)", "Nighttime\n(144 W LED)"]
     xm = np.arange(len(modes), dtype=float)
-    bw = 0.13
-    ee_max_1a = 0.0
-    for c_i, ctrl in enumerate(CONTROLLERS):
+    n_c = len(present_ctrls)
+    bw = 0.80 / max(n_c, 1)
+
+    ee_max = 0.0
+    for c_i, ctrl in enumerate(present_ctrls):
         st = CONTROLLER_STYLE[ctrl]
         means = [float(idx[(m, ctrl)]["ee_mbits_per_j_mean"]) for m in modes]
         hws = [float(idx[(m, ctrl)]["ee_mbits_per_j_ci95_hw"]) for m in modes]
-        ee_max_1a = max(ee_max_1a, max(m + h for m, h in zip(means, hws)))
-        offset = (c_i - (len(CONTROLLERS) - 1) / 2.0) * bw
-        ax.bar(
+        ee_max = max(ee_max, max(m + h for m, h in zip(means, hws)))
+        offset = (c_i - (n_c - 1) / 2.0) * bw
+        hatch = "///" if ctrl == "Proposed-Hyst" else None
+        ax_a.bar(
             xm + offset,
             means,
             bw,
             yerr=hws,
-            capsize=1.8,
-            error_kw=dict(ecolor="#222222", lw=0.65),
+            capsize=1.4,
+            error_kw=dict(ecolor="#222222", lw=0.55),
             color=str(st["color"]),
             edgecolor=BAR_EDGE_COLOR,
             linewidth=BAR_EDGE_WIDTH,
-            label=ctrl,
+            hatch=hatch,
+            label=SHORT_LABELS[ctrl],
         )
-    ax.set_ylim(0.0, max(ee_max_1a * 1.18, 16.0))
-    ax.set_xticks(xm)
-    ax.set_xticklabels(mode_labels)
-    ax.set_ylabel("System EE (Mbits/J)")
-    ax.set_title("(a) System EE vs. Ambient Lighting")
-    ax.grid(True, axis="y")
-    ax.grid(False, axis="x")
-    ax.legend(
-        ncol=2,
-        loc="upper right",
-        fontsize=6.4,
-        frameon=True,
-        framealpha=0.94,
-        edgecolor="#bbbbbb",
-        fancybox=False,
-        handlelength=1.2,
-        columnspacing=0.8,
-    )
+    ax_a.set_ylim(0.0, max(ee_max * 1.14, 18.5))
+    ax_a.set_xticks(xm)
+    ax_a.set_xticklabels(mode_labels)
+    ax_a.set_ylabel("System EE (Mbits/J)")
+    ax_a.set_title("(a) System EE vs. Ambient Lighting (All 10 Controllers)")
+    ax_a.grid(True, axis="y")
+    ax_a.grid(False, axis="x")
 
-    # (b) Nighttime Power Decomposition & Illumination Share
-    ax = axes[0, 1]
-    p_illum = np.array([float(idx[("nighttime", c)]["p_illum_avg_w_mean"]) for c in CONTROLLERS])
-    p_comm = np.array([float(idx[("nighttime", c)]["p_comm_avg_w_mean"]) for c in CONTROLLERS])
-    p_trans = np.array([float(idx[("nighttime", c)]["p_trans_avg_w_mean"]) for c in CONTROLLERS])
-    p_total = np.array([float(idx[("nighttime", c)]["p_total_avg_w_mean"]) for c in CONTROLLERS])
+    # (b) Horizontal stacked bar chart: Nighttime Power Breakdown & LED Share %
+    y_pos = np.arange(n_c, dtype=float)
+    p_illum = np.array([float(idx[("nighttime", c)]["p_illum_avg_w_mean"]) for c in present_ctrls])
+    p_comm = np.array([float(idx[("nighttime", c)]["p_comm_avg_w_mean"]) for c in present_ctrls])
+    p_trans = np.array([float(idx[("nighttime", c)]["p_trans_avg_w_mean"]) for c in present_ctrls])
+    p_total = np.array([float(idx[("nighttime", c)]["p_total_avg_w_mean"]) for c in present_ctrls])
     p_rem = np.maximum(0.0, p_total - p_illum - p_comm - p_trans)
-    illum_share = [float(idx[("nighttime", c)]["illum_power_share_pct_mean"]) for c in CONTROLLERS]
+    illum_share = [float(idx[("nighttime", c)]["illum_power_share_pct_mean"]) for c in present_ctrls]
 
-    bw_s = 0.54
-    ax.bar(x_ctrl, p_illum, bw_s, color="#f6ad55", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="LED Illum.")
-    ax.bar(x_ctrl, p_comm, bw_s, bottom=p_illum, color="#4299e1", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="LiFi Comm.")
-    ax.bar(x_ctrl, p_trans, bw_s, bottom=p_illum + p_comm, color="#e53e3e", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="Transition")
-    ax.bar(x_ctrl, p_rem, bw_s, bottom=p_illum + p_comm + p_trans, color="#a0aec0", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="Wi-Fi+BH+UE")
+    bh = 0.66
+    b1 = ax_b.barh(y_pos, p_illum, bh, color="#f6ad55", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="LED Illum.")
+    b2 = ax_b.barh(y_pos, p_comm, bh, left=p_illum, color="#4299e1", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="LiFi Comm.")
+    b3 = ax_b.barh(y_pos, p_trans, bh, left=p_illum + p_comm, color="#e53e3e", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="Trans.")
+    b4 = ax_b.barh(y_pos, p_rem, bh, left=p_illum + p_comm + p_trans, color="#a0aec0", edgecolor=BAR_EDGE_COLOR, lw=BAR_EDGE_WIDTH, label="Wi-Fi+BH+UE")
 
-    max_p = float(np.max(p_total)) if p_total.size else 200.0
-    ax.set_ylim(0.0, max_p * 1.32)
-    for xi, ptot, share in zip(x_ctrl, p_total, illum_share):
-        ax.text(
-            xi,
-            ptot + max_p * 0.022,
-            f"{share:.1f}%",
-            ha="center",
-            va="bottom",
-            fontsize=6.5,
+    max_p = float(np.max(p_total)) if p_total.size else 250.0
+    ax_b.set_xlim(0.0, max_p * 1.24)
+    for yi, ptot, sh in zip(y_pos, p_total, illum_share):
+        ax_b.text(
+            ptot + max_p * 0.015,
+            yi,
+            f"{sh:.1f}%",
+            va="center",
+            ha="left",
+            fontsize=6.4,
             fontweight="bold",
             color="#1a202c",
         )
-    ax.set_xticks(x_ctrl)
-    ax.set_xticklabels(short_names, fontsize=7.0)
-    ax.set_ylabel("Avg. Power (W)")
-    ax.set_title("(b) Nighttime Power Breakdown (LED %)")
-    ax.grid(True, axis="y")
-    ax.grid(False, axis="x")
-    ax.legend(
-        ncol=2,
-        loc="upper right",
-        fontsize=6.3,
+    ax_b.set_yticks(y_pos)
+    ax_b.set_yticklabels([SHORT_LABELS[c] for c in present_ctrls], fontsize=6.7)
+    ax_b.invert_yaxis()
+    ax_b.set_xlabel("Avg. Power Consumption (W)")
+    ax_b.set_title("(b) Nighttime Power Breakdown (LED Share %)")
+    ax_b.grid(True, axis="x")
+    ax_b.grid(False, axis="y")
+    ax_b.legend(
+        handles=[b1, b2, b3, b4],
+        loc="lower center",
+        bbox_to_anchor=(0.5, -0.32),
+        ncol=4,
+        fontsize=6.1,
         frameon=True,
-        framealpha=0.94,
+        framealpha=0.95,
         edgecolor="#bbbbbb",
         fancybox=False,
-        handlelength=1.1,
-        columnspacing=0.7,
+        handlelength=1.0,
+        columnspacing=0.65,
+        borderpad=0.25,
     )
 
-    # (c) Daylight Throughput & Fairness
-    ax = axes[1, 0]
-    w2 = 0.36
-    avg_m = [float(idx[("daylight", c)]["avg_throughput_mbps_mean"]) for c in CONTROLLERS]
-    avg_hw = [float(idx[("daylight", c)]["avg_throughput_mbps_ci95_hw"]) for c in CONTROLLERS]
-    p5_m = [float(idx[("daylight", c)]["p5_throughput_mbps_mean"]) for c in CONTROLLERS]
-    p5_hw = [float(idx[("daylight", c)]["p5_throughput_mbps_ci95_hw"]) for c in CONTROLLERS]
-    jfis = [float(idx[("daylight", c)]["jfi_mean"]) for c in CONTROLLERS]
-
-    ax.bar(
-        x_ctrl - w2 / 2.0,
-        avg_m,
-        w2,
-        yerr=avg_hw,
-        capsize=1.8,
-        error_kw=dict(ecolor="#222222", lw=0.65),
-        color="#3182ce",
-        edgecolor=BAR_EDGE_COLOR,
-        lw=BAR_EDGE_WIDTH,
-        label="Avg. Throughput",
-    )
-    ax.bar(
-        x_ctrl + w2 / 2.0,
-        p5_m,
-        w2,
-        yerr=p5_hw,
-        capsize=1.8,
-        error_kw=dict(ecolor="#222222", lw=0.65),
-        color="#90cdf4",
-        edgecolor=BAR_EDGE_COLOR,
-        lw=BAR_EDGE_WIDTH,
-        label="5th-Pct (P5)",
-    )
-    max_tp = max([m + h for m, h in zip(avg_m, avg_hw)] + [10.0])
-    ax.set_ylim(0.0, max_tp * 1.30)
-    for xi, am, ah, jf in zip(x_ctrl, avg_m, avg_hw, jfis):
-        ax.text(
-            xi,
-            am + ah + max_tp * 0.02,
-            f"JFI\n{jf:.2f}",
-            ha="center",
-            va="bottom",
-            fontsize=6.3,
-            color="#1a202c",
-            linespacing=0.95,
+    # Shared 10-controller banner legend at top (2 rows x 5 cols)
+    handles = [
+        Patch(
+            facecolor=str(CONTROLLER_STYLE[c]["color"]),
+            edgecolor=BAR_EDGE_COLOR,
+            linewidth=BAR_EDGE_WIDTH,
+            hatch="///" if c == "Proposed-Hyst" else None,
+            label=SHORT_LABELS[c],
         )
-    ax.set_xticks(x_ctrl)
-    ax.set_xticklabels(short_names, fontsize=7.0)
-    ax.set_ylabel("Throughput (Mbps)")
-    ax.set_title("(c) Daylight Throughput & Jain's Fairness")
-    ax.grid(True, axis="y")
-    ax.grid(False, axis="x")
-    ax.legend(
-        ncol=2,
-        loc="upper left",
-        fontsize=6.5,
+        for c in present_ctrls
+    ]
+    engine = fig.get_layout_engine()
+    if no_suptitle:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.865))
+        legend_y = 0.985
+    else:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.815))
+        fig.suptitle(
+            f"System Energy Efficiency vs. Ambient Lighting & Decoupled Power (10 UEs, {_seed_label(n_seeds)}, 95% CI)",
+            y=0.988,
+            fontsize=8.8,
+            fontweight="bold",
+        )
+        legend_y = 0.940
+
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, legend_y),
+        ncol=5,
+        fontsize=6.4,
         frameon=True,
-        framealpha=0.94,
+        framealpha=0.96,
         edgecolor="#bbbbbb",
         fancybox=False,
+        handlelength=1.35,
+        columnspacing=0.85,
+        borderpad=0.28,
     )
+    return _save_figure(fig, fig_dir, "fig1_ee_vs_lighting")
 
-    # (d) Daylight Outage & Wi-Fi Offload
-    ax = axes[1, 1]
-    out_m = [float(idx[("daylight", c)]["outage_pct_mean"]) for c in CONTROLLERS]
-    out_hw = [float(idx[("daylight", c)]["outage_pct_ci95_hw"]) for c in CONTROLLERS]
-    wf_m = [float(idx[("daylight", c)]["wifi_offload_pct_mean"]) for c in CONTROLLERS]
-    wf_hw = [float(idx[("daylight", c)]["wifi_offload_pct_ci95_hw"]) for c in CONTROLLERS]
 
-    ax.bar(
-        x_ctrl - w2 / 2.0,
-        out_m,
-        w2,
-        yerr=out_hw,
-        capsize=1.8,
-        error_kw=dict(ecolor="#222222", lw=0.65),
-        color="#e53e3e",
-        edgecolor=BAR_EDGE_COLOR,
-        lw=BAR_EDGE_WIDTH,
-        label="Outage Prob. (%)",
+# =============================================================================
+# FIGURE 2: EE-FLIP TRADE-OFF SCATTER ACROSS 27 DEDUPLICATED POINTS (DOUBLE-COL)
+# =============================================================================
+
+def _load_27_point_summary_lookup(
+    summary_dir: Path,
+) -> tuple[list[dict[str, object]], dict[tuple[str, str], dict[str, object]], int]:
+    """Load summary CSVs across sweeps and index exact 27 deduplicated operating points."""
+    phys_to_row: dict[tuple[tuple[object, ...], str], dict[str, object]] = {}
+    n_seeds = 0
+    for s_name in ("lighting", "blockage", "mobility_orient", "mobility_mode", "density"):
+        p = summary_dir / f"week6_{s_name}_summary.csv"
+        if not p.is_file():
+            continue
+        for r in _load_summary_csv(p):
+            n_seeds = max(n_seeds, int(r["n_seeds"]))
+            pkey = (
+                str(r["lighting_mode"]),
+                str(r["blockage_level"]),
+                str(r["orientation_mode"]),
+                str(r["mobility_mode"]),
+                round(float(r["speed_mps"]), 6),
+                int(r["n_ues"]),
+            )
+            phys_to_row[(pkey, str(r["controller"]))] = r
+
+    pts: list[dict[str, object]] = []
+    pt_lookup: dict[tuple[str, str], dict[str, object]] = {}
+    for entry in FROZEN_DEDUP_MAPPING:
+        k_list = entry["key"]
+        pkey = (
+            str(k_list[0]),
+            str(k_list[1]),
+            str(k_list[2]),
+            str(k_list[3]),
+            round(float(k_list[4]), 6),
+            int(k_list[5]),
+        )
+        pid = str(entry["point_id"])
+        if (pkey, "Proposed-Hyst") in phys_to_row:
+            pts.append(entry)
+            for c in CONTROLLERS:
+                if (pkey, c) in phys_to_row:
+                    pt_lookup[(pid, c)] = phys_to_row[(pkey, c)]
+    return pts, pt_lookup, n_seeds
+
+
+def plot_fig2_ee_flip_tradeoff(
+    summary_dir: Path,
+    fig_dir: Path,
+    no_suptitle: bool = False,
+) -> list[Path]:
+    pts, pt_lookup, n_seeds = _load_27_point_summary_lookup(summary_dir)
+    if not pts:
+        return []
+
+    fig, (ax_a, ax_b) = plt.subplots(
+        1,
+        2,
+        figsize=(IEEE_DOUBLE_W, 3.55),
+        layout="constrained",
     )
-    ax.bar(
-        x_ctrl + w2 / 2.0,
-        wf_m,
-        w2,
-        yerr=wf_hw,
-        capsize=1.8,
-        error_kw=dict(ecolor="#222222", lw=0.65),
-        color="#805ad5",
-        edgecolor=BAR_EDGE_COLOR,
-        lw=BAR_EDGE_WIDTH,
-        label="Wi-Fi Offload (%)",
-    )
-    max_pct = max([m + h for m, h in zip(out_m, out_hw)] + [m + h for m, h in zip(wf_m, wf_hw)] + [10.0])
-    ax.set_ylim(0.0, max_pct * 1.24)
-    ax.set_xticks(x_ctrl)
-    ax.set_xticklabels(short_names, fontsize=7.0)
-    ax.set_ylabel("Percentage (%)")
-    ax.set_title("(d) Daylight Outage & Wi-Fi Offload")
-    ax.grid(True, axis="y")
-    ax.grid(False, axis="x")
-    ax.legend(
-        ncol=2,
-        loc="upper right",
+    ax_a.set_axisbelow(True)
+    ax_b.set_axisbelow(True)
+
+    c_prim = "Proposed-Hyst"
+    c_bbpa = "Blockage-Blind (full-cap, +Prop. Assoc)"
+    c_grdg = "Greedy-EE (+Prop. Assoc + Guards)"
+
+    # (a) Absolute space: Flips/min vs. System EE across all 27 points
+    for entry in pts:
+        pid = str(entry["point_id"])
+        r_p = pt_lookup[(pid, c_prim)]
+        r_b = pt_lookup[(pid, c_bbpa)]
+        ax_a.plot(
+            [float(r_b["flips_per_min_mean"]), float(r_p["flips_per_min_mean"])],
+            [float(r_b["ee_mbits_per_j_mean"]), float(r_p["ee_mbits_per_j_mean"])],
+            color="#cccccc",
+            linewidth=0.6,
+            zorder=1,
+        )
+
+    for ctrl, label_txt in (
+        (c_bbpa, "BB (full, +PA) [unguarded]"),
+        (c_grdg, "Greedy (+PA+G) [guarded]"),
+        (c_prim, "Proposed-Hyst [Primary]"),
+    ):
+        st = CONTROLLER_STYLE[ctrl]
+        x_day, y_day, x_ngt, y_ngt = [], [], [], []
+        for entry in pts:
+            pid = str(entry["point_id"])
+            r = pt_lookup[(pid, ctrl)]
+            if str(r["lighting_mode"]) == "nighttime":
+                x_ngt.append(float(r["flips_per_min_mean"]))
+                y_ngt.append(float(r["ee_mbits_per_j_mean"]))
+            else:
+                x_day.append(float(r["flips_per_min_mean"]))
+                y_day.append(float(r["ee_mbits_per_j_mean"]))
+        ax_a.scatter(
+            x_day,
+            y_day,
+            s=28 if ctrl == c_prim else 24,
+            color=str(st["color"]),
+            marker=str(st["marker"]),
+            edgecolor="#222222",
+            linewidth=0.45,
+            zorder=int(st["zorder"]),
+            label=label_txt,
+        )
+        ax_a.scatter(
+            x_ngt,
+            y_ngt,
+            s=26 if ctrl == c_prim else 22,
+            facecolors="white",
+            edgecolors=str(st["color"]),
+            marker=str(st["marker"]),
+            linewidth=1.0,
+            zorder=int(st["zorder"]),
+        )
+
+    ax_a.set_xlabel("AP Sleep-State Flip Rate (flips/min)")
+    ax_a.set_ylabel("System EE (Mbits/J)")
+    ax_a.set_title(f"(a) Absolute EE vs. Flips ({len(pts)} Unique Points)")
+    ax_a.set_xlim(30.0, 855.0)
+    ax_a.set_ylim(1.5, 25.8)
+    ax_a.annotate(
+        "Better (↑EE, ↓Flips)",
+        xy=(82.0, 24.3),
+        xytext=(310.0, 24.3),
         fontsize=6.5,
+        fontweight="bold",
+        color="#222222",
+        ha="left",
+        va="center",
+        arrowprops=dict(arrowstyle="->", color="#222222", lw=0.95),
+    )
+    ax_a.text(
+        0.97,
+        0.04,
+        "Filled: Daylight/Dimmed (21 pts)\nHollow: Nighttime (6 pts)\nGray links: BB (+PA) → Primary",
+        transform=ax_a.transAxes,
+        ha="right",
+        va="bottom",
+        fontsize=5.9,
+        bbox=dict(boxstyle="square,pad=0.24", facecolor="#ffffff", edgecolor="#bbbbbb", lw=0.55, alpha=0.94),
+    )
+
+    # (b) Relative paired trade-off: Proposed-Hyst vs. BB (+PA) and vs. Greedy (+PA+G)
+    ax_b.axhspan(0.0, 14.0, xmin=0.0, xmax=1.0, color="#edf7ed", alpha=0.72, zorder=0)
+    ax_b.axhline(0.0, color="#333333", linestyle="--", linewidth=0.75, zorder=2)
+
+    rel_stats: dict[str, tuple[list[float], list[float]]] = {}
+    for comp, st_key, lbl in (
+        (c_grdg, c_grdg, "Primary vs. Greedy (+PA+G)"),
+        (c_bbpa, c_bbpa, "Primary vs. BB (full, +PA)"),
+    ):
+        st = CONTROLLER_STYLE[st_key]
+        d_fl, d_ee = [], []
+        for entry in pts:
+            pid = str(entry["point_id"])
+            rp = pt_lookup[(pid, c_prim)]
+            rc = pt_lookup[(pid, comp)]
+            fl_p, fl_c = float(rp["flips_per_min_mean"]), float(rc["flips_per_min_mean"])
+            ee_p, ee_c = float(rp["ee_mbits_per_j_mean"]), float(rc["ee_mbits_per_j_mean"])
+            d_fl.append(100.0 * (fl_p - fl_c) / fl_c if fl_c > 0 else 0.0)
+            d_ee.append(100.0 * (ee_p - ee_c) / ee_c if ee_c > 0 else 0.0)
+        rel_stats[comp] = (d_fl, d_ee)
+        ax_b.scatter(
+            d_fl,
+            d_ee,
+            s=28,
+            color=str(st["color"]),
+            marker=str(st["marker"]),
+            edgecolor="#222222",
+            linewidth=0.45,
+            zorder=5,
+            label=lbl,
+        )
+
+    g_fl, g_ee = rel_stats[c_grdg]
+    b_fl, b_ee = rel_stats[c_bbpa]
+    n_winwin = sum(1 for df, de in zip(g_fl, g_ee) if df < 0.0 and de > 0.0)
+    ee_lo, ee_hi = min(b_ee), max(b_ee)
+    fl_lo, fl_hi = min(b_fl), max(b_fl)
+
+    ax_b.set_xlim(-79.0, -30.0)
+    ax_b.set_ylim(-35.5, 13.0)
+    ax_b.set_xlabel("Relative Flip Change of Proposed-Hyst (%)")
+    ax_b.set_ylabel("Relative EE Change of Proposed-Hyst (%)")
+    ax_b.set_title(f"(b) Paired Relative Trade-Off (All {len(pts)} Points)")
+    ax_b.text(
+        -77.2,
+        11.6,
+        f"Win–Win Region (↑EE & ↓Flips): {n_winwin}/{len(pts)} vs. Greedy (+PA+G)",
+        fontsize=6.2,
+        fontweight="bold",
+        color="#1b5e20",
+        ha="left",
+        va="top",
+    )
+    ax_b.text(
+        -77.2,
+        -34.2,
+        f"Nominal 1× vs. unguarded BB (+PA): {ee_hi:+.1f}% to {ee_lo:+.1f}% EE\n"
+        f"for {fl_hi:+.1f}% to {fl_lo:+.1f}% AP flips (see Fig. 5 for break-even k*)",
+        fontsize=5.8,
+        color="#7f1d1d",
+        ha="left",
+        va="bottom",
+        bbox=dict(boxstyle="square,pad=0.22", facecolor="#ffffff", edgecolor="#e2b4b4", lw=0.55, alpha=0.94),
+    )
+
+    # Shared figure-level legend at top
+    leg_handles = [
+        Line2D([0], [0], marker=str(CONTROLLER_STYLE[c_prim]["marker"]), color="none",
+               markerfacecolor=str(CONTROLLER_STYLE[c_prim]["color"]), markeredgecolor="#222222",
+               markeredgewidth=0.45, markersize=5.4, label="Proposed-Hyst (Primary)"),
+        Line2D([0], [0], marker=str(CONTROLLER_STYLE[c_bbpa]["marker"]), color="none",
+               markerfacecolor=str(CONTROLLER_STYLE[c_bbpa]["color"]), markeredgecolor="#222222",
+               markeredgewidth=0.45, markersize=5.4, label="BB (full, +PA) [unguarded]"),
+        Line2D([0], [0], marker=str(CONTROLLER_STYLE[c_grdg]["marker"]), color="none",
+               markerfacecolor=str(CONTROLLER_STYLE[c_grdg]["color"]), markeredgecolor="#222222",
+               markeredgewidth=0.45, markersize=5.4, label="Greedy (+PA+G) [guarded]"),
+    ]
+    engine = fig.get_layout_engine()
+    if no_suptitle:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.90))
+        legend_y = 0.985
+    else:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.84))
+        fig.suptitle(
+            f"Energy Efficiency vs. Sleep-Stability Trade-Off Across All {len(pts)} Operating Points ({_seed_label(n_seeds)})",
+            y=0.988,
+            fontsize=8.8,
+            fontweight="bold",
+        )
+        legend_y = 0.935
+
+    fig.legend(
+        handles=leg_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, legend_y),
+        ncol=3,
+        fontsize=6.8,
         frameon=True,
-        framealpha=0.94,
+        framealpha=0.96,
         edgecolor="#bbbbbb",
         fancybox=False,
+        handletextpad=0.35,
+        columnspacing=1.2,
+        borderpad=0.28,
+    )
+    return _save_figure(fig, fig_dir, "fig2_ee_flip_tradeoff")
+
+
+# =============================================================================
+# FIGURE 3: OUTAGE & P5 THROUGHPUT VS. BLOCKAGE & MOBILITY SWEEPS (DOUBLE-COL)
+# =============================================================================
+
+def plot_fig3_outage_p5_sweeps(
+    blockage_summary_path: Path,
+    orient_summary_path: Path,
+    fig_dir: Path,
+    no_suptitle: bool = False,
+) -> list[Path]:
+    b_rows = _load_summary_csv(blockage_summary_path)
+    o_rows = _load_summary_csv(orient_summary_path)
+    b_idx = _index_summary(b_rows)
+    o_idx = _index_summary(o_rows)
+    n_seeds = int(b_rows[0]["n_seeds"]) if b_rows else 0
+
+    plot_ctrls = [
+        "Always-On",
+        "Always-On (+Prop. Assoc)",
+        "Blockage-Blind (full-cap)",
+        "Blockage-Blind (full-cap, +Prop. Assoc)",
+        "Greedy-EE",
+        "Greedy-EE (+Prop. Assoc + Guards)",
+        "Proposed-Hyst",
+        "Proposed-QL",
+    ]
+    plot_ctrls = [c for c in plot_ctrls if ("nominal", c) in b_idx]
+
+    levels = ["none", "mild", "nominal", "heavy", "severe"]
+    lvl_labels = ["None\n(0×)", "Mild\n(0.5×)", "Nominal\n(1×)", "Heavy\n(2×)", "Severe\n(3×,1.5×)"]
+    xb = np.arange(len(levels), dtype=float)
+
+    speeds = [0.1, 1.0, 2.5, 5.0]
+    xs = np.array(speeds, dtype=float)
+    min_rate_mbps = float(config.MIN_USER_RATE_MBPS)
+
+    fig, axes = plt.subplots(2, 2, figsize=(IEEE_DOUBLE_W, 4.90), layout="constrained")
+    for a in axes.ravel():
+        a.set_axisbelow(True)
+
+    # (a) Outage vs. Blockage & (b) P5 Throughput vs. Blockage
+    for ax, metric, ylabel, title in (
+        (axes[0, 0], "outage_pct", "Outage Probability (%)", "(a) Outage vs. Blockage Severity"),
+        (axes[0, 1], "p5_throughput_mbps", "5th-Pct Throughput (Mbps)", "(b) P5 Rate vs. Blockage Severity"),
+    ):
+        for ctrl in plot_ctrls:
+            st = CONTROLLER_STYLE[ctrl]
+            ys = [float(b_idx[(lvl, ctrl)][f"{metric}_mean"]) for lvl in levels]
+            yerr = [float(b_idx[(lvl, ctrl)][f"{metric}_ci95_hw"]) for lvl in levels]
+            ax.errorbar(
+                xb, ys, yerr=yerr,
+                color=str(st["color"]), marker=str(st["marker"]),
+                linestyle=str(st["linestyle"]), linewidth=float(st["linewidth"]),
+                markersize=float(st["markersize"]), zorder=int(st["zorder"]),
+            )
+        ax.set_xticks(xb)
+        ax.set_xticklabels(lvl_labels, fontsize=6.8)
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+
+    axes[0, 1].axhline(min_rate_mbps, color="#c53030", linestyle=":", linewidth=0.95, alpha=0.85, zorder=2)
+    axes[0, 1].set_ylim(0.0, 114.0)
+    axes[0, 1].text(
+        4.12, min_rate_mbps + 2.0, f"Min-rate req. ({min_rate_mbps:g} Mbps)",
+        ha="right", va="bottom", fontsize=6.0, fontstyle="italic", color="#b82424",
+    )
+
+    # (c) Outage vs. Speed (3D Tilt) & (d) P5 Throughput vs. Speed (3D Tilt)
+    for ax, metric, ylabel, title in (
+        (axes[1, 0], "outage_pct", "Outage Probability (%)", "(c) Outage vs. User Speed (3D Tilt)"),
+        (axes[1, 1], "p5_throughput_mbps", "5th-Pct Throughput (Mbps)", "(d) P5 Rate vs. User Speed (3D Tilt)"),
+    ):
+        for ctrl in plot_ctrls:
+            st = CONTROLLER_STYLE[ctrl]
+            ys = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)][f"{metric}_mean"]) for s in speeds]
+            yerr = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)][f"{metric}_ci95_hw"]) for s in speeds]
+            ax.errorbar(
+                xs, ys, yerr=yerr,
+                color=str(st["color"]), marker=str(st["marker"]),
+                linestyle=str(st["linestyle"]), linewidth=float(st["linewidth"]),
+                markersize=float(st["markersize"]), zorder=int(st["zorder"]),
+            )
+        ax.set_xticks(xs)
+        ax.set_xticklabels([f"{s:.1f}" for s in speeds])
+        ax.set_xlabel("User Speed (m/s)")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title)
+
+    axes[1, 0].axvspan(3.75, 5.25, color="#fff5f5", alpha=0.65, zorder=0)
+    axes[1, 0].text(
+        5.12, 23.0, "High-speed\n5.0 m/s regime",
+        ha="right", va="bottom", fontsize=5.9, color="#8b0000",
+        bbox=dict(boxstyle="square,pad=0.22", facecolor="#ffffff", edgecolor="#e2b4b4", lw=0.5, alpha=0.92),
+    )
+
+    axes[1, 1].axhline(min_rate_mbps, color="#c53030", linestyle=":", linewidth=0.95, alpha=0.85, zorder=2)
+    axes[1, 1].set_ylim(0.0, 106.0)
+    axes[1, 1].text(
+        5.05, min_rate_mbps + 2.0, f"Min-rate req. ({min_rate_mbps:g} Mbps)",
+        ha="right", va="bottom", fontsize=6.0, fontstyle="italic", color="#b82424",
+    )
+
+    # Shared 2x4 controller legend at top
+    leg_handles = [
+        Line2D(
+            [0], [0],
+            color=str(CONTROLLER_STYLE[c]["color"]),
+            marker=str(CONTROLLER_STYLE[c]["marker"]),
+            linestyle=str(CONTROLLER_STYLE[c]["linestyle"]),
+            linewidth=float(CONTROLLER_STYLE[c]["linewidth"]),
+            markersize=float(CONTROLLER_STYLE[c]["markersize"]),
+            label=SHORT_LABELS[c],
+        )
+        for c in plot_ctrls
+    ]
+    engine = fig.get_layout_engine()
+    if no_suptitle:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.895))
+        legend_y = 0.985
+    else:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.850))
+        fig.suptitle(
+            f"User Outage & 5th-Percentile Throughput Across Blockage and Mobility Sweeps (Daylight, 10 UEs, {_seed_label(n_seeds)}, 95% CI)",
+            y=0.988,
+            fontsize=8.6,
+            fontweight="bold",
+        )
+        legend_y = 0.945
+
+    fig.legend(
+        handles=leg_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, legend_y),
+        ncol=4,
+        fontsize=6.5,
+        frameon=True,
+        framealpha=0.96,
+        edgecolor="#bbbbbb",
+        fancybox=False,
+        handlelength=1.9,
+        columnspacing=0.95,
+        borderpad=0.28,
+    )
+    return _save_figure(fig, fig_dir, "fig3_outage_p5_sweeps")
+
+
+# =============================================================================
+# FIGURE 4: PRIMARY HOLM DECISION HEATMAP (P1-P8 x 27 POINTS, DOUBLE-COL)
+# =============================================================================
+
+POINT_SHORT_LABELS: dict[str, str] = {
+    "lighting/daylight": "Day 10u",
+    "lighting/partial_dimming": "Dim 10u",
+    "lighting/nighttime": "Ngt 10u",
+    "blockage/none": "Blk 0×",
+    "blockage/mild": "Blk 0.5×",
+    "blockage/heavy": "Blk 2×",
+    "blockage/severe": "Blk 3×",
+    "mobility_orient/fixed_0.1mps": "Fix 0.1",
+    "mobility_orient/fixed_1.0mps": "Fix 1.0",
+    "mobility_orient/fixed_2.5mps": "Fix 2.5",
+    "mobility_orient/fixed_5.0mps": "Fix 5.0",
+    "mobility_orient/tilt_0.1mps": "Tlt 0.1",
+    "mobility_orient/tilt_1.0mps": "Tlt 1.0",
+    "mobility_orient/tilt_2.5mps": "Tlt 2.5",
+    "mobility_orient/tilt_5.0mps": "Tlt 5.0",
+    "mobility_mode/constant": "Const",
+    "mobility_mode/varying": "Vary",
+    "density/day_5ue": "D 5u",
+    "density/day_15ue": "D 15u",
+    "density/day_20ue": "D 20u",
+    "density/day_25ue": "D 25u",
+    "density/day_30ue": "D 30u",
+    "density/night_5ue": "N 5u",
+    "density/night_15ue": "N 15u",
+    "density/night_20ue": "N 20u",
+    "density/night_25ue": "N 25u",
+    "density/night_30ue": "N 30u",
+}
+
+HYP_ROW_LABELS: dict[str, str] = {
+    "P1": "P1: EE > AOn(+PA)",
+    "P2": "P2: Out NI vs AOn(+PA)",
+    "P3": "P3: Flips < BB(+PA)",
+    "P4": "P4: EE > Greedy(+PA+G)",
+    "P5": "P5: Flips < Greedy(+PA+G)",
+    "P6": "P6: Out NI vs Greedy(+PA+G)",
+    "P7": "P7: Out < AOn (Assoc)",
+    "P8": "P8: HO < AOn (Assoc)",
+}
+
+
+def plot_fig4_holm_heatmap(
+    holm_csv_path: Path,
+    fig_dir: Path,
+    no_suptitle: bool = False,
+) -> list[Path]:
+    with holm_csv_path.open("r", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return []
+
+    n_seeds = int(round(float(rows[0]["n_seeds"])))
+    idx = {(r["claim_id"], r["point_id"]): r for r in rows}
+
+    claim_ids = [str(h["id"]) for h in PRIMARY_HYPOTHESES]
+    thresholds = {str(h["id"]): int(h["min_pass_count"]) for h in PRIMARY_HYPOTHESES}
+    point_ids = [str(e["point_id"]) for e in FROZEN_DEDUP_MAPPING if (claim_ids[0], str(e["point_id"])) in idx]
+    n_rows = len(claim_ids)
+    n_cols = len(point_ids)
+
+    fig, ax = plt.subplots(figsize=(IEEE_DOUBLE_W, 3.65), layout="constrained")
+    ax.grid(False)
+
+    # Colorblind-safe & grayscale-distinguishable binary palette
+    col_pass = "#2b83ba"  # medium-deep blue (high contrast with white checkmark)
+    col_fail = "#d7191c"  # crimson red-orange (distinct luminance & bold X)
+
+    pass_counts: dict[str, int] = {}
+    for r_i, cid in enumerate(claim_ids):
+        cnt = 0
+        for c_i, pid in enumerate(point_ids):
+            rec = idx[(cid, pid)]
+            passed = str(rec["decision"]).strip().upper() == "PASS"
+            if passed:
+                cnt += 1
+            ax.add_patch(
+                Rectangle(
+                    (c_i, r_i),
+                    1.0,
+                    1.0,
+                    facecolor=col_pass if passed else col_fail,
+                    edgecolor="#ffffff",
+                    linewidth=0.85,
+                )
+            )
+            ax.text(
+                c_i + 0.5,
+                r_i + 0.5,
+                r"$\checkmark$" if passed else r"$\times$",
+                ha="center",
+                va="center",
+                fontsize=7.8 if passed else 8.4,
+                fontweight="bold",
+                color="#ffffff",
+            )
+        pass_counts[cid] = cnt
+
+    # Sweep group separators & top labels
+    sweep_groups = [
+        (0, 3, "Lighting"),
+        (3, 7, "Blockage"),
+        (7, 11, "Fixed 0°"),
+        (11, 15, "3D Tilt"),
+        (15, 17, "Mode"),
+        (17, 22, "Day Density"),
+        (22, 27, "Night Density"),
+    ]
+    for g_start, g_end, g_lbl in sweep_groups:
+        if g_end <= n_cols:
+            if g_start > 0:
+                ax.axvline(g_start, color="#111111", linewidth=1.15, zorder=4)
+            ax.text(
+                0.5 * (g_start + g_end),
+                -0.18,
+                g_lbl,
+                ha="center",
+                va="bottom",
+                fontsize=6.5,
+                fontweight="bold",
+                color="#222222",
+            )
+
+    # Right-side summary rail (pass/27 vs threshold)
+    ax.axvline(n_cols, color="#111111", linewidth=1.2, zorder=4)
+    ax.text(
+        n_cols + 1.85,
+        -0.18,
+        "Pass (Thresh.)",
+        ha="center",
+        va="bottom",
+        fontsize=6.3,
+        fontweight="bold",
+        color="#222222",
+    )
+    for r_i, cid in enumerate(claim_ids):
+        cnt = pass_counts[cid]
+        thr = thresholds[cid]
+        met = cnt >= thr
+        ax.text(
+            n_cols + 0.25,
+            r_i + 0.5,
+            f"{cnt}/{n_cols} (≥{thr})",
+            ha="left",
+            va="center",
+            fontsize=6.4,
+            fontweight="bold",
+            color="#1b5e20" if met else "#b71c1c",
+        )
+
+    ax.set_xlim(0.0, n_cols + 3.75)
+    ax.set_ylim(n_rows, -0.65)
+    ax.set_xticks(np.arange(n_cols) + 0.5)
+    ax.set_xticklabels(
+        [POINT_SHORT_LABELS.get(pid, pid) for pid in point_ids],
+        rotation=55,
+        ha="right",
+        fontsize=6.4,
+    )
+    ax.set_yticks(np.arange(n_rows) + 0.5)
+    ax.set_yticklabels([HYP_ROW_LABELS.get(cid, cid) for cid in claim_ids], fontsize=6.8)
+    ax.tick_params(axis="x", length=2.0, pad=1.5)
+    ax.tick_params(axis="y", length=0.0, pad=3.0)
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+
+    # Compact legend
+    n_pass_total = sum(pass_counts.values())
+    n_tot = n_rows * n_cols
+    leg_handles = [
+        Patch(facecolor=col_pass, edgecolor="#ffffff", label=rf"PASS: $p_{{\mathrm{{Holm}}}} < 0.05$ ({n_pass_total}/{n_tot})"),
+        Patch(facecolor=col_fail, edgecolor="#ffffff", label=rf"FAIL: $p_{{\mathrm{{Holm}}}} \geq 0.05$ ({n_tot - n_pass_total}/{n_tot})"),
+    ]
+    ax.legend(
+        handles=leg_handles,
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.01),
+        ncol=2,
+        fontsize=6.5,
+        frameon=True,
+        framealpha=0.95,
+        edgecolor="#bbbbbb",
+        fancybox=False,
+        borderpad=0.25,
     )
 
     if not no_suptitle:
         fig.suptitle(
-            f"Ambient Lighting & Decoupled Illumination Analysis (10 UEs, {_seed_label(n_seeds)}, 95% CI)",
-            fontsize=9.5,
+            f"Combined Primary Holm-Bonferroni Decision Matrix (M={n_tot}, α=0.05, {_seed_label(n_seeds)})",
+            fontsize=8.8,
             fontweight="bold",
         )
-    return _save_figure(fig, fig_dir, "fig1_ambient_lighting_rq2")
+    return _save_figure(fig, fig_dir, "fig4_holm_heatmap")
 
 
 # =============================================================================
-# FIGURE 2: BLOCKAGE SEVERITY SWEEP (RQ1)
+# FIGURE 5 (APPENDIX): SWITCHING-COST CROSSOVER 1-100x (IEEE SINGLE-COLUMN)
 # =============================================================================
 
-def plot_fig2_blockage_sweep(
-    summary_path: Path,
+def plot_fig5_switching_cost_appendix(
+    diag_switching_csv: Path,
+    diag_breakeven_csv: Path | None,
     fig_dir: Path,
     no_suptitle: bool = False,
 ) -> list[Path]:
-    rows = _load_summary_csv(summary_path)
-    idx = _index_summary(rows)
-    n_seeds = int(rows[0]["n_seeds"]) if rows else 0
+    with diag_switching_csv.open("r", newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return []
 
-    levels = ["none", "mild", "nominal", "heavy", "severe"]
-    x_labels = ["None\n(0×)", "Mild\n(0.5×)", "Nominal\n(1×)", "Heavy\n(2×)", "Severe\n(3×,1.5×)"]
-    xs = np.arange(len(levels), dtype=float)
+    n_seeds = int(round(float(rows[0]["n_seeds"])))
+    scales = sorted({float(r["trans_energy_scale"]) for r in rows})
+    idx = {(str(r["lighting_mode"]), float(r["trans_energy_scale"]), str(r["controller"])): r for r in rows}
 
-    fig, axes = plt.subplots(2, 2, figsize=FIGSIZE_IEEE, layout="constrained")
-    for a in axes.ravel():
-        a.set_axisbelow(True)
+    be_idx: dict[tuple[str, str, str], dict[str, str]] = {}
+    if diag_breakeven_csv is not None and diag_breakeven_csv.is_file():
+        with diag_breakeven_csv.open("r", newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                be_idx[(str(r["lighting_mode"]), str(r["controller_a"]), str(r["controller_b"]))] = r
 
-    panel_specs = [
-        (axes[0, 0], "ee_mbits_per_j", "System EE (Mbits/J)", "(a) System Energy Efficiency"),
-        (axes[0, 1], "outage_pct", "Outage Probability (%)", "(b) User Outage Probability"),
-        (axes[1, 0], "flips_per_min", "Sleep Flips / min", "(c) AP Sleep-State Flip Rate"),
-        (axes[1, 1], "ho_per_s", "Handover Rate (HO/s)", "(d) Handover Rate & Wi-Fi Shift"),
+    diag_ctrls = [
+        "Proposed-Hyst",
+        "Proposed-QL (Guard=ON)",
+        "Proposed-QL (No Guard)",
+        "Blockage-Blind (full-cap, +Prop. Assoc)",
+        "Blockage-Blind (full-cap)",
+        "Greedy-EE (+Prop. Assoc + Guards)",
+        "Greedy-EE",
     ]
+    diag_ctrls = [c for c in diag_ctrls if ("daylight", scales[0], c) in idx]
 
-    for ax, metric, ylabel, title in panel_specs:
-        for ctrl in CONTROLLERS:
+    # Strict IEEE single-column figure width (3.50 in)
+    fig, (ax_day, ax_ngt) = plt.subplots(
+        2,
+        1,
+        figsize=(IEEE_SINGLE_W, 5.05),
+        sharex=True,
+        layout="constrained",
+    )
+    ax_day.set_axisbelow(True)
+    ax_ngt.set_axisbelow(True)
+
+    xs = np.array(scales, dtype=float)
+    for ax, lm, title in (
+        (ax_day, "daylight", "(a) Daylight (0 W LED) — Switching Sensitivity"),
+        (ax_ngt, "nighttime", "(b) Nighttime (144 W LED) — Switching Sensitivity"),
+    ):
+        for ctrl in diag_ctrls:
             st = CONTROLLER_STYLE[ctrl]
-            ys = [float(idx[(lvl, ctrl)][f"{metric}_mean"]) for lvl in levels]
-            yerr = [float(idx[(lvl, ctrl)][f"{metric}_ci95_hw"]) for lvl in levels]
+            ys = [float(idx[(lm, sc, ctrl)]["ee_mbits_per_j_mean"]) for sc in scales]
+            yerr = [float(idx[(lm, sc, ctrl)]["ee_mbits_per_j_ci95_hw"]) for sc in scales]
             ax.errorbar(
                 xs,
                 ys,
@@ -478,535 +995,96 @@ def plot_fig2_blockage_sweep(
                 color=str(st["color"]),
                 marker=str(st["marker"]),
                 linestyle=str(st["linestyle"]),
-                linewidth=float(st["linewidth"]),
-                markersize=float(st["markersize"]),
+                linewidth=float(st["linewidth"]) * 0.90,
+                markersize=float(st["markersize"]) * 0.85,
+                capsize=1.5,
                 zorder=int(st["zorder"]),
-                label=ctrl,
             )
+        ax.set_xscale("log")
         ax.set_xticks(xs)
-        ax.set_xticklabels(x_labels, fontsize=7.0)
-        ax.set_ylabel(ylabel)
-        ax.set_title(title)
+        ax.set_xticklabels([f"{sc:g}×" for sc in scales], fontsize=7.0)
+        ax.minorticks_off()
+        ax.set_xlim(0.86, 128.0)
+        ax.set_ylabel("System EE (Mbits/J)")
+        ax.set_title(title, fontsize=7.8)
 
-    # Panel (c): Keep full 0..3650 range + clean zoomed inset (0–340 flips/min)
-    ax_c = axes[1, 0]
-    flips_max = max(
-        float(idx[(lvl, c)]["flips_per_min_mean"]) + float(idx[(lvl, c)]["flips_per_min_ci95_hw"])
-        for lvl in levels
-        for c in CONTROLLERS
-    )
-    ax_c.set_ylim(-100.0, max(flips_max * 1.07, 3650.0))
-
-    # Subtle dashed zoom-region indicator around bottom band (0–340 flips/min)
-    ax_c.add_patch(
-        Rectangle(
-            (-0.22, -40.0),
-            4.44,
-            385.0,
-            fill=False,
-            edgecolor="#555555",
-            linestyle=":",
-            linewidth=0.65,
-            zorder=2,
+    # Annotate dynamic k* break-even vertical markers from diag_breakeven.csv
+    ax_day.set_ylim(5.8, 17.8)
+    be_day_bb = be_idx.get(("daylight", "Proposed-Hyst", "Blockage-Blind (full-cap)"))
+    be_day_bbpa = be_idx.get(("daylight", "Proposed-Hyst", "Blockage-Blind (full-cap, +Prop. Assoc)"))
+    if be_day_bb is not None and np.isfinite(float(be_day_bb["k_star"])):
+        k_bb = float(be_day_bb["k_star"])
+        ax_day.axvline(k_bb, color="#e66101", linestyle=":", linewidth=0.95, zorder=2)
+        ax_day.text(
+            k_bb * 0.92, 6.25, f"$k^*={k_bb:.1f}\\times$\n(vs BB full)",
+            ha="right", va="bottom", fontsize=5.7, color="#b34700", fontweight="bold",
         )
-    )
-
-    ax_ins = ax_c.inset_axes([0.16, 0.44, 0.79, 0.34])
-    ax_ins.set_facecolor("#ffffff")
-    ax_ins.set_axisbelow(True)
-    for sp in ax_ins.spines.values():
-        sp.set_linewidth(0.6)
-        sp.set_edgecolor("#444444")
-
-    zoom_ctrls = ["Always-On", "Greedy-EE", "Proposed-Hyst", "Proposed-QL"]
-    for ctrl in zoom_ctrls:
-        st = CONTROLLER_STYLE[ctrl]
-        ys = [float(idx[(lvl, ctrl)]["flips_per_min_mean"]) for lvl in levels]
-        yerr = [float(idx[(lvl, ctrl)]["flips_per_min_ci95_hw"]) for lvl in levels]
-        ax_ins.errorbar(
-            xs,
-            ys,
-            yerr=yerr,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]) * 0.85,
-            markersize=float(st["markersize"]) * 0.80,
-            capsize=1.5,
-            zorder=int(st["zorder"]),
+    if be_day_bbpa is not None and np.isfinite(float(be_day_bbpa["k_star"])):
+        k_bp = float(be_day_bbpa["k_star"])
+        ax_day.axvline(k_bp, color="#b2182b", linestyle="--", linewidth=1.0, zorder=3)
+        ax_day.text(
+            k_bp * 1.07, 15.8, f"$k^*={k_bp:.1f}\\times$\n(vs BB+PA)",
+            ha="left", va="top", fontsize=5.7, color="#8b0000", fontweight="bold",
+            bbox=dict(boxstyle="square,pad=0.15", facecolor="#ffffff", edgecolor="#e2b4b4", lw=0.45, alpha=0.92),
         )
-    ax_ins.set_xlim(-0.25, 4.25)
-    ax_ins.set_ylim(-18.0, 340.0)
-    ax_ins.set_xticks(xs)
-    ax_ins.set_xticklabels(["0×", "0.5×", "1×", "2×", "3×"], fontsize=5.8)
-    ax_ins.set_yticks([0, 100, 200, 300])
-    ax_ins.tick_params(axis="both", labelsize=6.0, length=2.0, width=0.5, pad=1.5)
-    ax_ins.grid(True, alpha=0.25, linestyle="--", linewidth=0.45)
-    ax_ins.set_title("Zoom: 0–340 flips/min", fontsize=6.3, pad=2.0)
 
-    # Panel (d): Dynamic 4-controller Wi-Fi offload shift callout cleanly below lines
-    ax_d = axes[1, 1]
-    ho_max = max(
-        float(idx[(lvl, c)]["ho_per_s_mean"]) + float(idx[(lvl, c)]["ho_per_s_ci95_hw"])
-        for lvl in levels
-        for c in CONTROLLERS
-    )
-    ax_d.set_ylim(-1.2, max(ho_max * 1.10, 25.5))
-    ax_d.set_yticks([0, 5, 10, 15, 20, 25])
+    ax_ngt.set_ylim(2.35, 5.25)
+    be_ngt_bbpa = be_idx.get(("nighttime", "Proposed-Hyst", "Blockage-Blind (full-cap, +Prop. Assoc)"))
+    if be_ngt_bbpa is not None and np.isfinite(float(be_ngt_bbpa["k_star"])):
+        k_nbp = float(be_ngt_bbpa["k_star"])
+        ax_ngt.axvline(k_nbp, color="#b2182b", linestyle="--", linewidth=1.0, zorder=3)
+        ax_ngt.text(
+            k_nbp * 0.90, 5.02, f"$k^*={k_nbp:.1f}\\times$\n(vs BB+PA)",
+            ha="right", va="top", fontsize=5.7, color="#8b0000", fontweight="bold",
+            bbox=dict(boxstyle="square,pad=0.15", facecolor="#ffffff", edgecolor="#e2b4b4", lw=0.45, alpha=0.92),
+        )
+    ax_ngt.set_xlabel("Transition-Energy Scale Multiplier (log scale)")
 
-    callout_entries = [
-        ("Always-On", "Always-On"),
-        ("Greedy-EE", "Greedy-EE"),
-        ("Prop.-Hyst", "Proposed-Hyst"),
-        ("Prop.-QL", "Proposed-QL"),
+    # Compact shared single-column legend at top (2 columns x 4 rows)
+    leg_handles = [
+        Line2D(
+            [0], [0],
+            color=str(CONTROLLER_STYLE[c]["color"]),
+            marker=str(CONTROLLER_STYLE[c]["marker"]),
+            linestyle=str(CONTROLLER_STYLE[c]["linestyle"]),
+            linewidth=float(CONTROLLER_STYLE[c]["linewidth"]) * 0.9,
+            markersize=float(CONTROLLER_STYLE[c]["markersize"]) * 0.85,
+            label=SHORT_LABELS[c],
+        )
+        for c in diag_ctrls
     ]
-    callout_lines = ["Wi-Fi Offload (None→Severe):"]
-    for short_lbl, ctrl_key in callout_entries:
-        v_none = float(idx[("none", ctrl_key)]["wifi_offload_pct_mean"])
-        v_sev = float(idx[("severe", ctrl_key)]["wifi_offload_pct_mean"])
-        callout_lines.append(f"  {short_lbl}: {v_none:.1f}%→{v_sev:.1f}%")
-
-    ax_d.text(
-        0.975,
-        0.035,
-        "\n".join(callout_lines),
-        transform=ax_d.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=5.7,
-        linespacing=1.08,
-        bbox=dict(
-            boxstyle="square,pad=0.26",
-            facecolor="#ffffff",
-            edgecolor="#bbbbbb",
-            linewidth=0.6,
-            alpha=0.94,
-        ),
-    )
-
-    _add_suptitle_and_shared_legend(
-        fig,
-        f"Impact of Optical Link Blockage Severity (Daylight, 10 UEs, {_seed_label(n_seeds)}, 95% CI)",
-        no_suptitle=no_suptitle,
-    )
-    return _save_figure(fig, fig_dir, "fig2_blockage_sweep_rq1")
-
-
-# =============================================================================
-# FIGURE 3: ORIENTATION & MOBILITY ROBUSTNESS (RQ1 + RQ3)
-# =============================================================================
-
-def plot_fig3_orientation_mobility(
-    orient_summary_path: Path,
-    mode_summary_path: Path,
-    fig_dir: Path,
-    no_suptitle: bool = False,
-) -> list[Path]:
-    o_rows = _load_summary_csv(orient_summary_path)
-    m_rows = _load_summary_csv(mode_summary_path)
-    o_idx = _index_summary(o_rows)
-    m_idx = _index_summary(m_rows)
-    n_seeds = int(o_rows[0]["n_seeds"]) if o_rows else 0
-
-    speeds = [0.1, 1.0, 2.5, 5.0]
-    speed_arr = np.array(speeds, dtype=float)
-    five_ctrls = [
-        "Always-On",
-        "Blockage-Blind",
-        "Greedy-EE",
-        "Proposed-Hyst",
-        "Proposed-QL",
-    ]
-
-    fig, axes = plt.subplots(2, 2, figsize=FIGSIZE_IEEE, layout="constrained")
-    for a in axes.ravel():
-        a.set_axisbelow(True)
-
-    # (a) System EE vs. Speed: Fixed 0 deg (hollow/thin) vs. Soltani 3D Tilt (filled/bold)
-    # (b) Outage Probability vs. Speed: Same Fixed vs. Soltani 3D Tilt comparison
-    for ax, metric, ylabel, title in (
-        (axes[0, 0], "ee_mbits_per_j", "System EE (Mbits/J)", "(a) System EE: Fixed 0° vs. 3D Tilt"),
-        (axes[0, 1], "outage_pct", "Outage Probability (%)", "(b) Outage: Fixed 0° vs. 3D Tilt"),
-    ):
-        for ctrl in five_ctrls:
-            st = CONTROLLER_STYLE[ctrl]
-            # Fixed upward (hollow white-filled markers, thin lines)
-            y_fix = [float(o_idx[(f"fixed_{s:.1f}mps", ctrl)][f"{metric}_mean"]) for s in speeds]
-            e_fix = [float(o_idx[(f"fixed_{s:.1f}mps", ctrl)][f"{metric}_ci95_hw"]) for s in speeds]
-            ax.errorbar(
-                speed_arr,
-                y_fix,
-                yerr=e_fix,
-                color=str(st["color"]),
-                marker=str(st["marker"]),
-                markerfacecolor="white",
-                markeredgewidth=0.9,
-                linestyle=str(st["linestyle"]),
-                linewidth=0.95,
-                markersize=float(st["markersize"]) * 0.90,
-                alpha=0.68,
-                zorder=int(st["zorder"]) - 1,
-            )
-            # Soltani 3D tilt (filled markers, bold lines)
-            y_tlt = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)][f"{metric}_mean"]) for s in speeds]
-            e_tlt = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)][f"{metric}_ci95_hw"]) for s in speeds]
-            ax.errorbar(
-                speed_arr,
-                y_tlt,
-                yerr=e_tlt,
-                color=str(st["color"]),
-                marker=str(st["marker"]),
-                linestyle=str(st["linestyle"]),
-                linewidth=1.65,
-                markersize=float(st["markersize"]),
-                zorder=int(st["zorder"]) + 1,
-            )
-        ax.set_xticks(speed_arr)
-        ax.set_xticklabels([f"{s:.1f}" for s in speeds])
-        ax.set_xlabel("User Speed (m/s)")
-        ax.set_ylabel(ylabel)
-        ax.set_title(title)
-
-    # Compact encoding key + omitted-baseline note on panel (a)
-    ee_max_3a = max(
-        float(o_idx[(f"{pfx}_{s:.1f}mps", c)]["ee_mbits_per_j_mean"])
-        + float(o_idx[(f"{pfx}_{s:.1f}mps", c)]["ee_mbits_per_j_ci95_hw"])
-        for pfx in ("fixed", "tilt")
-        for s in speeds
-        for c in five_ctrls
-    )
-    axes[0, 0].set_ylim(0.0, max(ee_max_3a * 1.12, 1.0))
-    style_handles = [
-        Line2D([0], [0], color="#333333", marker="o", markerfacecolor="white", markeredgewidth=0.9, lw=0.95, ms=4.0, label="Fixed 0° (hollow/thin)"),
-        Line2D([0], [0], color="#333333", marker="o", markerfacecolor="#333333", lw=1.65, ms=4.2, label="Soltani 3D tilt (filled/bold)"),
-        Line2D([], [], linestyle="none", label="Random-Sleep omitted in (a)–(b)"),
-    ]
-    axes[0, 0].legend(
-        handles=style_handles,
-        loc="upper right",
-        fontsize=5.9,
-        frameon=True,
-        framealpha=0.94,
-        edgecolor="#bbbbbb",
-        fancybox=False,
-        handlelength=1.45,
-        handletextpad=0.5,
-        labelspacing=0.3,
-    )
-
-    # (c) Handover Rate vs. Speed (Soltani tilt across all 6 controllers)
-    ax = axes[1, 0]
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        ys = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)]["ho_per_s_mean"]) for s in speeds]
-        yerr = [float(o_idx[(f"tilt_{s:.1f}mps", ctrl)]["ho_per_s_ci95_hw"]) for s in speeds]
-        ax.errorbar(
-            speed_arr,
-            ys,
-            yerr=yerr,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]),
-            markersize=float(st["markersize"]),
-            zorder=int(st["zorder"]),
-        )
-    ax.set_xticks(speed_arr)
-    ax.set_xticklabels([f"{s:.1f}" for s in speeds])
-    ax.set_xlabel("User Speed (m/s)")
-    ax.set_ylabel("Handover Rate (HO/s)")
-    ax.set_title("(c) Handover Rate vs. Speed (3D Tilt)")
-
-    # (d) Mobility Mode Impact (constant, varying, varying_pause)
-    ax = axes[1, 1]
-    m_modes = ["constant", "varying", "varying_pause"]
-    m_labels = ["Constant", "Varying", "Varying +\nPause"]
-    xm = np.arange(len(m_modes), dtype=float)
-    bw = 0.13
-    for c_i, ctrl in enumerate(CONTROLLERS):
-        st = CONTROLLER_STYLE[ctrl]
-        means = [float(m_idx[(mm, ctrl)]["ee_mbits_per_j_mean"]) for mm in m_modes]
-        hws = [float(m_idx[(mm, ctrl)]["ee_mbits_per_j_ci95_hw"]) for mm in m_modes]
-        offset = (c_i - (len(CONTROLLERS) - 1) / 2.0) * bw
-        ax.bar(
-            xm + offset,
-            means,
-            bw,
-            yerr=hws,
-            capsize=1.6,
-            error_kw=dict(ecolor="#222222", lw=0.65),
-            color=str(st["color"]),
-            edgecolor=BAR_EDGE_COLOR,
-            linewidth=BAR_EDGE_WIDTH,
-        )
-    ax.set_xticks(xm)
-    ax.set_xticklabels(m_labels)
-    ax.set_xlabel("Mobility Profile")
-    ax.set_ylabel("System EE (Mbits/J)")
-    ax.set_title("(d) System EE vs. Mobility Mode (3D Tilt)")
-    ax.grid(True, axis="y")
-    ax.grid(False, axis="x")
-
-    _add_suptitle_and_shared_legend(
-        fig,
-        f"Device Orientation & Mobility Robustness (0.1–5.0 m/s, 10 UEs, {_seed_label(n_seeds)}, 95% CI)",
-        no_suptitle=no_suptitle,
-    )
-    return _save_figure(fig, fig_dir, "fig3_orientation_mobility_rq1_rq3")
-
-
-# =============================================================================
-# FIGURE 4: USER DENSITY SCALING & WI-FI CONGESTION CAP (RQ3)
-# =============================================================================
-
-def plot_fig4_user_density(
-    summary_path: Path,
-    fig_dir: Path,
-    no_suptitle: bool = False,
-) -> list[Path]:
-    rows = _load_summary_csv(summary_path)
-    idx = _index_summary(rows)
-    n_seeds = int(rows[0]["n_seeds"]) if rows else 0
-
-    densities = [5, 10, 15, 20, 25, 30]
-    xd = np.array(densities, dtype=float)
-    min_rate_mbps = float(config.MIN_USER_RATE_MBPS)
-
-    fig, axes = plt.subplots(2, 2, figsize=FIGSIZE_IEEE, layout="constrained")
-    for a in axes.ravel():
-        a.set_axisbelow(True)
-
-    # (a) System EE Scaling (Daylight solid/bold vs. Nighttime lower cluster hollow/thin)
-    ax = axes[0, 0]
-    day_max = 0.0
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        y_day = [float(idx[(f"day_{u}ue", ctrl)]["ee_mbits_per_j_mean"]) for u in densities]
-        e_day = [float(idx[(f"day_{u}ue", ctrl)]["ee_mbits_per_j_ci95_hw"]) for u in densities]
-        y_ngt = [float(idx[(f"night_{u}ue", ctrl)]["ee_mbits_per_j_mean"]) for u in densities]
-        e_ngt = [float(idx[(f"night_{u}ue", ctrl)]["ee_mbits_per_j_ci95_hw"]) for u in densities]
-        day_max = max(day_max, max(m + h for m, h in zip(y_day, e_day)))
-
-        ax.errorbar(
-            xd,
-            y_day,
-            yerr=e_day,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]),
-            markersize=float(st["markersize"]),
-            zorder=int(st["zorder"]) + 1,
-        )
-        ngt_kwargs: dict[str, object] = {
-            "color": str(st["color"]),
-            "marker": str(st["marker"]),
-            "linestyle": "--",
-            "linewidth": 0.9,
-            "markersize": float(st["markersize"]) * 0.85,
-            "alpha": 0.72,
-            "zorder": int(st["zorder"]) - 1,
-        }
-        if str(st["marker"]) != "x":
-            ngt_kwargs["markerfacecolor"] = "white"
-            ngt_kwargs["markeredgewidth"] = 0.85
-        ax.errorbar(xd, y_ngt, yerr=e_ngt, **ngt_kwargs)
-
-    ax.set_xticks(xd)
-    ax.set_ylim(0.0, max(day_max * 1.34, 19.5))
-    ax.set_xlabel("Number of Users (UEs)")
-    ax.set_ylabel("System EE (Mbits/J)")
-    ax.set_title("(a) System EE: Daylight vs. Nighttime")
-    ax.text(
-        0.97,
-        0.96,
-        "Upper (filled): Daylight (0 W LED)\nLower (hollow): Nighttime (144 W LED)",
-        transform=ax.transAxes,
-        ha="right",
-        va="top",
-        fontsize=6.0,
-        bbox=dict(
-            boxstyle="square,pad=0.24",
-            facecolor="#ffffff",
-            edgecolor="#bbbbbb",
-            linewidth=0.6,
-            alpha=0.94,
-        ),
-    )
-
-    # (b) Daylight 5th-Percentile Throughput (P5 Mbps) vs. User Density
-    ax = axes[0, 1]
-    jfi_hyst = [float(idx[(f"day_{u}ue", "Proposed-Hyst")]["jfi_mean"]) for u in densities]
-    jfi_ql = [float(idx[(f"day_{u}ue", "Proposed-QL")]["jfi_mean"]) for u in densities]
-    p5_max = 0.0
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        ys = [float(idx[(f"day_{u}ue", ctrl)]["p5_throughput_mbps_mean"]) for u in densities]
-        yerr = [float(idx[(f"day_{u}ue", ctrl)]["p5_throughput_mbps_ci95_hw"]) for u in densities]
-        p5_max = max(p5_max, max(m + h for m, h in zip(ys, yerr)))
-        ax.errorbar(
-            xd,
-            ys,
-            yerr=yerr,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]),
-            markersize=float(st["markersize"]),
-            zorder=int(st["zorder"]),
-        )
-    ax.axhline(min_rate_mbps, color="#c53030", linestyle=":", linewidth=1.0, alpha=0.85, zorder=2)
-    ax.set_ylim(0.0, max(p5_max * 1.08, 108.0))
-    ax.text(
-        30.3,
-        max(1.5, min_rate_mbps - 1.6),
-        f"Min-rate req. ({min_rate_mbps:g} Mbps)",
-        ha="right",
-        va="top",
-        fontsize=6.2,
-        fontstyle="italic",
-        color="#b82424",
-    )
-    ax.set_xticks(xd)
-    ax.set_xlabel("Number of Users (UEs)")
-    ax.set_ylabel("5th-Pct Throughput (Mbps)")
-    ax.set_title("(b) Daylight P5 Rate (Starvation Check)")
-    ax.text(
-        0.97,
-        0.96,
-        f"Daylight JFI (5–30 UEs):\n"
-        f"  Prop.-Hyst: {min(jfi_hyst):.3f}–{max(jfi_hyst):.3f}\n"
-        f"  Prop.-QL: {min(jfi_ql):.3f}–{max(jfi_ql):.3f}",
-        transform=ax.transAxes,
-        ha="right",
-        va="top",
-        fontsize=6.1,
-        bbox=dict(
-            boxstyle="square,pad=0.25",
-            facecolor="#ffffff",
-            edgecolor="#bbbbbb",
-            linewidth=0.6,
-            alpha=0.94,
-        ),
-    )
-
-    # (c) Daylight Outage Probability (%) vs. User Density
-    ax = axes[1, 0]
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        ys = [float(idx[(f"day_{u}ue", ctrl)]["outage_pct_mean"]) for u in densities]
-        yerr = [float(idx[(f"day_{u}ue", ctrl)]["outage_pct_ci95_hw"]) for u in densities]
-        ax.errorbar(
-            xd,
-            ys,
-            yerr=yerr,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]),
-            markersize=float(st["markersize"]),
-            zorder=int(st["zorder"]),
-        )
-    ax.set_xticks(xd)
-    ax.set_xlabel("Number of Users (UEs)")
-    ax.set_ylabel("Outage Probability (%)")
-    ax.set_title("(c) Daylight Outage Probability")
-
-    # (d) Daylight Wi-Fi Offload (%) + Secondary-Axis Cap Enforcement Bars
-    ax = axes[1, 1]
-    ax2 = ax.twinx()
-    ax2.set_axisbelow(True)
-    ax2.grid(False)
-
-    cap_hyst = [float(idx[(f"day_{u}ue", "Proposed-Hyst")]["wifi_cap_enforced_count_mean"]) for u in densities]
-    cap_ql = [float(idx[(f"day_{u}ue", "Proposed-QL")]["wifi_cap_enforced_count_mean"]) for u in densities]
-    bar_w = 1.1
-    b_h = ax2.bar(
-        xd - bar_w / 2.0,
-        cap_hyst,
-        bar_w,
-        color=str(CONTROLLER_STYLE["Proposed-Hyst"]["color"]),
-        alpha=0.35,
-        edgecolor=str(CONTROLLER_STYLE["Proposed-Hyst"]["color"]),
-        linewidth=0.6,
-        zorder=1,
-        label="Cap Enf. (Hyst)",
-    )
-    b_q = ax2.bar(
-        xd + bar_w / 2.0,
-        cap_ql,
-        bar_w,
-        color=str(CONTROLLER_STYLE["Proposed-QL"]["color"]),
-        alpha=0.35,
-        edgecolor=str(CONTROLLER_STYLE["Proposed-QL"]["color"]),
-        linewidth=0.6,
-        zorder=1,
-        label="Cap Enf. (QL)",
-    )
-    max_cap = max(cap_hyst + cap_ql + [1.0])
-    ax2.set_ylim(0.0, max_cap * 1.55)
-    ax2.set_ylabel("Wi-Fi Cap Enforced (events)", fontsize=7.8, color="#4a5568")
-    ax2.tick_params(axis="y", labelcolor="#4a5568")
-
-    # Label 30-UE cap values cleanly above the bar pair when clearly above offload curves
-    top_30 = max(cap_hyst[-1], cap_ql[-1])
-    if top_30 > 0.0:
-        ax2.text(
-            xd[-1],
-            top_30 + max_cap * 0.04,
-            f"{cap_hyst[-1]:.1f}/{cap_ql[-1]:.1f}",
-            ha="center",
-            va="bottom",
-            fontsize=5.9,
-            color="#333333",
+    engine = fig.get_layout_engine()
+    if no_suptitle:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.855))
+        legend_y = 0.990
+    else:
+        if engine is not None:
+            engine.set(rect=(0.0, 0.0, 1.0, 0.815))
+        fig.suptitle(
+            f"Switching-Cost Sensitivity (1–100×, {_seed_label(n_seeds)})",
+            y=0.988,
+            fontsize=8.2,
             fontweight="bold",
         )
+        legend_y = 0.948
 
-    # Ensure primary line axis draws sharply in front of translucent cap bars
-    ax.set_zorder(ax2.get_zorder() + 1)
-    ax.patch.set_visible(False)
-
-    wf_max_d = 0.0
-    for ctrl in CONTROLLERS:
-        st = CONTROLLER_STYLE[ctrl]
-        ys = [float(idx[(f"day_{u}ue", ctrl)]["wifi_offload_pct_mean"]) for u in densities]
-        yerr = [float(idx[(f"day_{u}ue", ctrl)]["wifi_offload_pct_ci95_hw"]) for u in densities]
-        wf_max_d = max(wf_max_d, max(m + h for m, h in zip(ys, yerr)))
-        ax.errorbar(
-            xd,
-            ys,
-            yerr=yerr,
-            color=str(st["color"]),
-            marker=str(st["marker"]),
-            linestyle=str(st["linestyle"]),
-            linewidth=float(st["linewidth"]),
-            markersize=float(st["markersize"]),
-            zorder=int(st["zorder"]) + 2,
-        )
-    ax.set_xticks(xd)
-    ax.set_ylim(0.0, max(wf_max_d * 1.15, 10.0))
-    ax.set_xlabel("Number of Users (UEs)")
-    ax.set_ylabel("Wi-Fi Offload Time (%)")
-    ax.set_title("(d) Wi-Fi Offload & Cap Enforcement")
-    ax.legend(
-        handles=[b_h, b_q],
-        loc="upper right",
+    fig.legend(
+        handles=leg_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, legend_y),
         ncol=2,
-        fontsize=6.0,
+        fontsize=5.9,
         frameon=True,
-        framealpha=0.94,
+        framealpha=0.96,
         edgecolor="#bbbbbb",
         fancybox=False,
-        handlelength=1.1,
-        columnspacing=0.8,
+        handlelength=1.6,
+        columnspacing=0.75,
+        labelspacing=0.28,
+        borderpad=0.25,
     )
-
-    _add_suptitle_and_shared_legend(
-        fig,
-        f"User Density Scaling & Wi-Fi Congestion Protection (5–30 UEs, {_seed_label(n_seeds)}, 95% CI)",
-        no_suptitle=no_suptitle,
-    )
-    return _save_figure(fig, fig_dir, "fig4_user_density_rq3")
+    return _save_figure(fig, fig_dir, "fig5_appendix_switching_cost")
 
 
 # =============================================================================
@@ -1015,59 +1093,82 @@ def plot_fig4_user_density(
 
 def generate_all_figures(
     out_dir: str | Path,
+    fig_dir: str | Path | None = None,
     no_suptitle: bool = False,
 ) -> list[Path]:
     """
-    Render all IEEE Week 6 figures whose required summary CSVs exist in
-    {out_dir}/summary/, saving .pdf and 600 dpi .png into {out_dir}/figures/.
+    Render all 5 IEEE Week 6 figures whose required CSVs exist in {out_dir}/,
+    saving embedded-TrueType vector .pdf and 600 dpi .png into {fig_dir}
+    (default: {out_dir}/figures/). Reads strictly from CSVs only.
     """
     configure_ieee_style()
     base = Path(out_dir)
     summary_dir = base / "summary"
-    fig_dir = base / "figures"
+    stats_dir = base / "stats"
+    diag_dir = base / "diagnostics"
+    target_fig_dir = Path(fig_dir) if fig_dir is not None else (base / "figures")
+
     generated: list[Path] = []
 
     lighting_csv = summary_dir / "week6_lighting_summary.csv"
     if lighting_csv.is_file():
-        paths = plot_fig1_ambient_lighting(lighting_csv, fig_dir, no_suptitle=no_suptitle)
+        paths = plot_fig1_ee_vs_lighting(lighting_csv, target_fig_dir, no_suptitle=no_suptitle)
         generated.extend(paths)
         print(f"Generated {paths[0].name} & {paths[1].name}")
+
+    # Figure 2 requires at least lighting summary (and uses all available sweeps up to 27 pts)
+    if lighting_csv.is_file():
+        paths = plot_fig2_ee_flip_tradeoff(summary_dir, target_fig_dir, no_suptitle=no_suptitle)
+        if paths:
+            generated.extend(paths)
+            print(f"Generated {paths[0].name} & {paths[1].name}")
 
     blockage_csv = summary_dir / "week6_blockage_summary.csv"
-    if blockage_csv.is_file():
-        paths = plot_fig2_blockage_sweep(blockage_csv, fig_dir, no_suptitle=no_suptitle)
-        generated.extend(paths)
-        print(f"Generated {paths[0].name} & {paths[1].name}")
-
     orient_csv = summary_dir / "week6_mobility_orient_summary.csv"
-    mode_csv = summary_dir / "week6_mobility_mode_summary.csv"
-    if orient_csv.is_file() and mode_csv.is_file():
-        paths = plot_fig3_orientation_mobility(
-            orient_csv, mode_csv, fig_dir, no_suptitle=no_suptitle
+    if blockage_csv.is_file() and orient_csv.is_file():
+        paths = plot_fig3_outage_p5_sweeps(
+            blockage_csv, orient_csv, target_fig_dir, no_suptitle=no_suptitle
         )
         generated.extend(paths)
         print(f"Generated {paths[0].name} & {paths[1].name}")
 
-    density_csv = summary_dir / "week6_density_summary.csv"
-    if density_csv.is_file():
-        paths = plot_fig4_user_density(density_csv, fig_dir, no_suptitle=no_suptitle)
-        generated.extend(paths)
-        print(f"Generated {paths[0].name} & {paths[1].name}")
+    holm_csv = stats_dir / "primary_holm_M216.csv"
+    if holm_csv.is_file():
+        paths = plot_fig4_holm_heatmap(holm_csv, target_fig_dir, no_suptitle=no_suptitle)
+        if paths:
+            generated.extend(paths)
+            print(f"Generated {paths[0].name} & {paths[1].name}")
+
+    diag_sw_csv = diag_dir / "diag_switching_cost.csv"
+    diag_be_csv = diag_dir / "diag_breakeven.csv"
+    if diag_sw_csv.is_file():
+        paths = plot_fig5_switching_cost_appendix(
+            diag_sw_csv, diag_be_csv, target_fig_dir, no_suptitle=no_suptitle
+        )
+        if paths:
+            generated.extend(paths)
+            print(f"Generated {paths[0].name} & {paths[1].name}")
 
     if not generated:
-        print(f"No Week 6 summary CSVs found in {summary_dir}; no figures generated.")
+        print(f"No Week 6 summary/stats CSVs found in {base}; no figures generated.")
     return generated
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate camera-ready IEEE two-column Week 6 figures from summary CSVs."
+        description="Generate 5 camera-ready IEEE single- and double-column Week 6 figures from CSVs only."
     )
     parser.add_argument(
         "--out-dir",
         type=str,
-        default="outputs/week6",
-        help="Week 6 output directory containing summary/ (default: outputs/week6).",
+        default="outputs/week6_dev",
+        help="Week 6 output directory containing summary/, stats/, and diagnostics/ (default: outputs/week6_dev).",
+    )
+    parser.add_argument(
+        "--fig-dir",
+        type=str,
+        default=None,
+        help="Optional override directory for saved figures (default: {out_dir}/figures).",
     )
     parser.add_argument(
         "--no-suptitle",
@@ -1079,7 +1180,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> list[Path]:
     args = parse_args(argv)
-    return generate_all_figures(args.out_dir, no_suptitle=args.no_suptitle)
+    return generate_all_figures(
+        args.out_dir,
+        fig_dir=args.fig_dir,
+        no_suptitle=args.no_suptitle,
+    )
 
 
 if __name__ == "__main__":

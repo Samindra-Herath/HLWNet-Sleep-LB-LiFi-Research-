@@ -822,3 +822,46 @@ class TestFreezeGuardAndStatsPipeline:
         if (not info["source_tree_clean"]) or (not info["git_tag_annotated"]):
             with pytest.raises(RuntimeError, match="FREEZE GATE"):
                 check_source_tree_and_freeze_tag(require_freeze=True)
+
+    def test_plot_week6_figures_from_csvs_only(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Phase 5 check: figure script renders all 5 IEEE vector PDFs & PNGs from CSVs only."""
+        import re
+        import plot_week6_figures
+        import run_experiments
+
+        def _forbid_sim(*args, **kwargs):
+            raise AssertionError("Figure generation must read CSVs only and never run simulations!")
+
+        monkeypatch.setattr(run_experiments, "run_week6_episode", _forbid_sim)
+
+        dev_dir = ROOT_DIR / "outputs" / "week6_dev"
+        out_fig_dir = tmp_path / "figs"
+        generated = plot_week6_figures.generate_all_figures(
+            dev_dir, fig_dir=out_fig_dir, no_suptitle=True
+        )
+        expected_stems = [
+            ("fig1_ee_vs_lighting", 7.15),
+            ("fig2_ee_flip_tradeoff", 7.15),
+            ("fig3_outage_p5_sweeps", 7.15),
+            ("fig4_holm_heatmap", 7.15),
+            ("fig5_appendix_switching_cost", 3.50),
+        ]
+        assert len(generated) == 10  # 5 PDFs + 5 PNGs
+        for stem, exp_w in expected_stems:
+            pdf_p = out_fig_dir / f"{stem}.pdf"
+            png_p = out_fig_dir / f"{stem}.png"
+            assert pdf_p.is_file() and pdf_p.stat().st_size > 1000
+            assert png_p.is_file() and png_p.stat().st_size > 1000
+            raw_pdf = pdf_p.read_bytes()
+            assert b"/Subtype /Type3" not in raw_pdf
+            m = re.search(
+                rb"/MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]",
+                raw_pdf,
+            )
+            assert m is not None, f"Missing MediaBox in {pdf_p.name}"
+            width_in = float(m.group(3)) / 72.0
+            assert abs(width_in - exp_w) < 0.02, (
+                f"{pdf_p.name}: expected IEEE width {exp_w:.2f} in, got {width_in:.2f} in"
+            )
