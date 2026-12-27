@@ -76,7 +76,7 @@ def lint_manuscript(paper_dir: Path, max_pages: int = 10, check_pdf: bool = True
     main_tex_path = paper_dir / "main.tex"
     refs_bib_path = paper_dir / "refs.bib"
     tables_dir = paper_dir / "tables"
-    pdf_path = paper_dir / "draft_v1.pdf"
+    pdf_path = paper_dir / "submission_final.pdf"
 
     assert main_tex_path.is_file(), f"Missing {main_tex_path}"
     assert refs_bib_path.is_file(), f"Missing {refs_bib_path}"

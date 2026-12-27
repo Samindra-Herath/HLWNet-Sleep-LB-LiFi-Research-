@@ -222,7 +222,7 @@ def make_fig2(
         text_x,
         -34.2,
         f"Nominal 1\u00d7 vs. {pw6.display_name(c_bbpa)}: {ee_hi:+.1f}% to {ee_lo:+.1f}% EE\n"
-        f"for {fl_hi:+.1f}% to {fl_lo:+.1f}% AP flips (see Fig. 5 for break-even k*)",
+        f"for {fl_hi:+.1f}% to {fl_lo:+.1f}% AP flips (see Fig. 6 for break-even k*)",
         fontsize=5.7,
         color="#7f1d1d",
         ha="left",

@@ -11,8 +11,21 @@ __pycache__/
 venv/
 env/
 
+# LaTeX / BibTeX build intermediates
+*.aux
+*.log
+*.blg
+*.bbl
+*.out
+*.fls
+*.fdb_latexmk
+
+# Environment & secrets
+.env
+
 # OS / editor artifacts
 .DS_Store
 Thumbs.db
 
-# Note: outputs/ and *.npy (including outputs/qtable_week4.npy) are intentionally tracked.
+# Note: outputs/ (including outputs/week6_final/ and outputs/qtable_week4.npy)
+# and paper/submission_final.pdf are intentionally tracked.

@@ -219,7 +219,32 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Export all 6 baseline --no-suptitle figures to temp staging dir
-    pw6.generate_all_figures(args.in_dir, fig_dir=args.stage_dir, no_suptitle=True)
+    # Paper-side polish hook (never modifies locked plot_week6_figures.py):
+    #   - fig1: separate panel (b) bottom legend from bottom-right provenance tag
+    #   - fig5: remove internal "Phase 2.1" wording from camera-ready footnote
+    orig_save = pw6._save_figure
+
+    def _polished_save(fig: plt.Figure, fig_dir: Path, stem: str) -> list[Path]:
+        if stem == "fig1_ee_vs_lighting":
+            engine = fig.get_layout_engine()
+            if engine is not None:
+                engine.set(rect=(0.0, 0.068, 1.0, 0.792))
+            if len(fig.axes) >= 2:
+                leg = fig.axes[1].get_legend()
+                if leg is not None:
+                    leg.set_bbox_to_anchor((0.5, -0.275))
+        elif stem == "fig5_appendix_switching_cost":
+            for txt in fig.texts:
+                s = txt.get_text()
+                if "Phase 2.1 note:" in s:
+                    txt.set_text(s.replace("Phase 2.1 note:", "Note:"))
+        return orig_save(fig, fig_dir, stem)
+
+    pw6._save_figure = _polished_save
+    try:
+        pw6.generate_all_figures(args.in_dir, fig_dir=args.stage_dir, no_suptitle=True)
+    finally:
+        pw6._save_figure = orig_save
 
     # 2. Copy only *.pdf into paper/figures/
     expected_pdfs = [
