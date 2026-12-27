@@ -1,6 +1,6 @@
 # Week 8 Manuscript Build Manifest (`final/week8-submission`)
 
-- **Build Timestamp:** `2026-12-27T14:27:43+05:30`
+- **Build Timestamp:** `2026-12-27T15:18:00+05:30`
 - **Repository:** `HLWNet-Sleep-LB-LiFi-Research-` (`https://github.com/Samindra-Herath/HLWNet-Sleep-LB-LiFi-Research-`)
 - **Base Anchor:** `v0.7-manuscript-draft` (`d04cacb`) on working branch `final/week8-submission`
 - **Ancestor Freeze Tags:** `v0.6.2-code-frozen` (`85fd636`), `v0.6.3-week6-final` (`d4544c0`)
@@ -20,8 +20,8 @@
 - **LaTeX / BibTeX Log Check:** `0` fatal errors, `0` undefined citations or `\ref{}`, `0` BibTeX warnings, `0` overfull `\hbox`, `0` overfull `\vbox`
 - **Canonical PDF (`paper/submission_final.pdf`):**
   - **Pages:** `10` (`<= 10` cap), `612 x 792 pts (letter)`
-  - **File Size:** `702,130` bytes
-  - **SHA-256:** `54f98073230fc3f0bab4ad9d640a58a6b662f7c887db04a6f8eae44677d5c575`
+  - **File Size:** `702,229` bytes
+  - **SHA-256:** `38b854bc2810d09f69672227c51b04f6e93d47e8b87339a45aaf89ff1c7beb86`
   - **Fonts (`pdffonts`):** `50` embedded font entries (`emb=yes`), `0` `Type 3` fonts
 - **Automated Linter (`paper/lint_manuscript.py`):**
   - Target PDF updated from `paper/draft_v1.pdf` to `paper/submission_final.pdf` (zero changes to any of the 11 disclosure/overclaim rules).
