@@ -1,0 +1,12 @@
+=== Stage 1 Sitting-Tilt AR(1) Excess Kurtosis Audit ===
+Config source      : config.py (SimConfig.orientation, dt_s=0.010 s)
+Code source        : impairments.py (ImpairmentModel.step verified exact)
+Parameters         : mean=41.39 deg, std=7.68 deg, Tc=0.373 s
+AR(1) coeffs       : c1=0.922826, c0=3.194230 deg, sigma_w=2.958466 deg, b_innov=2.091952 deg
+Pure Laplace scale : b_marg=std/sqrt(2)=5.4306 deg (excess kurtosis = 3.0000)
+Gaussian reference : excess kurtosis = 0.0000
+Analytical AR(1)   : excess kurtosis = 0.240427 (3*(1-c1^2)^2/(1-c1^4))
+Simulation setup   : N=500000, burn_in=10000, default_rng(42)
+Simulated (clipped): mean=41.3406 deg, std=7.6803 deg, Fisher excess kurtosis=0.243181, clip_frac=0.000000e+00
+Simulated (unclip) : mean=41.3406 deg, std=7.6803 deg, Fisher excess kurtosis=0.243181
+ALL ASSERTIONS PASSED (c1, stationary mean/std, analytical excess kurtosis).

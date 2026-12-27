@@ -1,0 +1,28 @@
+[project]
+name = "hlwnet-sleep-lb"
+version = "1.0.0"
+description = "Stability-Constrained AP-Sleep Load Balancing for Orientation- and Blockage-Prone Hybrid LiFi/Wi-Fi Networks"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+license = { text = "MIT" }
+authors = [
+    { name = "Samindra Herath", email = "herathh-ct22058@stu.kln.ac.lk" },
+    { name = "Tharushi Dilhara", email = "dilhara-ct22063@stu.kln.ac.lk" },
+    { name = "Kimuthu Gajanayake", email = "gajanay-ct22080@stu.kln.ac.lk" },
+]
+dependencies = [
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "matplotlib==3.11.2",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest==9.2.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Samindra-Herath/HLWNet-Sleep-LB-LiFi-Research-"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

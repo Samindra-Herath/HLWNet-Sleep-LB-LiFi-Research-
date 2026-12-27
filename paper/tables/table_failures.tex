@@ -1,0 +1,28 @@
+\begin{table}[!t]
+\centering
+\caption{Complete Verbatim List of All 12 Failing Primary Holm-Bonferroni Tests ($p_{\text{Holm}} \ge 0.05$, Test Seeds 300--314)}
+\label{tab:failures}
+\scriptsize
+\renewcommand{\arraystretch}{0.92}
+\setlength{\tabcolsep}{2.0pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}clrrrr@{}}
+\toprule
+\textbf{ID} & \textbf{Operating Point} & \textbf{Diff.} & \textbf{Rel. (\%)} & \textbf{$p_{\text{raw}}$} & \textbf{$p_{\text{Holm}}$} \\
+\midrule
+\textbf{P4} & \texttt{blockage/severe} & +0.2054 & +2.80\% & 0.00970299 & 0.0635963 \\
+\textbf{P4} & \texttt{mobility\_orient/tilt\_5.0mps} & +0.0527 & +0.89\% & 0.266739 & 0.800217 \\
+\textbf{P4} & \texttt{density/day\_30ue} & +0.1584 & +1.13\% & 0.00431459 & 0.051775 \\
+\textbf{P6} & \texttt{lighting/daylight} & +0.6067 & +1.75\% & 0.00494974 & 0.0525813 \\
+\textbf{P6} & \texttt{blockage/heavy} & +1.2156 & +2.68\% & 0.0106543 & 0.0635963 \\
+\textbf{P6} & \texttt{mobility\_orient/tilt\_1.0mps} & +1.0640 & +3.18\% & 0.00908519 & 0.0635963 \\
+\textbf{P6} & \texttt{mobility\_orient/tilt\_5.0mps} & +0.9513 & +1.47\% & 0.00478012 & 0.0525813 \\
+\textbf{P6} & \texttt{mobility\_mode/constant} & +1.0347 & +2.76\% & 0.0239505 & 0.0958022 \\
+\textbf{P6} & \texttt{mobility\_mode/varying} & +1.2976 & +3.72\% & 0.00716058 & 0.0572847 \\
+\textbf{P6} & \texttt{density/day\_5ue} & +0.4960 & +1.54\% & 0.00555316 & 0.0525813 \\
+\textbf{P7} & \texttt{mobility\_orient/fixed\_5.0mps} & +1.8987 & +3.30\% & 0.999589 & 1 \\
+\textbf{P7} & \texttt{mobility\_orient/tilt\_5.0mps} & +0.0489 & +0.07\% & 0.557398 & 1 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}

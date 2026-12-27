@@ -1,0 +1,29 @@
+\begin{table*}[!t]
+\centering
+\caption{Diagnostic B: Switching-Cost Break-Even Multiplier $k^*$ Across $1\times$--$100\times$ Transition-Energy Grid (All 14 Pairs Bracketed, Test Seeds 300--314)}
+\label{tab:breakeven}
+\scriptsize
+\renewcommand{\arraystretch}{0.90}
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}lllcrcccc@{}}
+\toprule
+\textbf{Mode} & \textbf{Controller $A$} & \textbf{Comparator $B$} & \textbf{Method} & \textbf{$k^*$} & \textbf{$k^*_{\text{ana}}$} & \textbf{EE$_{1\times}$ ($A$/$B$)} & \textbf{EE$_{100\times}$ ($A$/$B$)} & \textbf{Brack.} \\
+\midrule
+Daylight & Proposed-Hyst & BB (full-cap, +PA) & Empirical & $49.19\times$ & $48.88\times$ & 13.39 / 16.35 & 10.12 / 8.84 & Yes \\
+Daylight & Proposed-Hyst & BB (full-cap) & Empirical & $13.03\times$ & $12.96\times$ & 13.39 / 14.84 & 10.12 / 6.56 & Yes \\
+Daylight & Proposed-Hyst & Greedy-EE & Empirical & $8.44\times$ & $8.50\times$ & 13.39 / 14.44 & 10.12 / 6.89 & Yes \\
+Daylight & Proposed-Hyst & Proposed-QL (No Guard) & Empirical & $39.26\times$ & $37.74\times$ & 13.39 / 15.98 & 10.12 / 8.38 & Yes \\
+Daylight & Proposed-QL (Guard) & BB (full-cap, +PA) & Analytical & $50.97\times$ & $50.97\times$ & 13.27 / 16.35 & 10.07 / 8.84 & Yes \\
+Daylight & Proposed-QL (Guard) & BB (full-cap) & Analytical & $14.00\times$ & $14.00\times$ & 13.27 / 14.84 & 10.07 / 6.56 & Yes \\
+Daylight & Proposed-QL (Guard) & Proposed-QL (No Guard) & Analytical & $39.57\times$ & $39.57\times$ & 13.27 / 15.98 & 10.07 / 8.38 & Yes \\
+\midrule
+Nighttime & Proposed-Hyst & BB (full-cap, +PA) & Analytical & $73.08\times$ & $73.08\times$ & 4.44 / 4.87 & 4.00 / 3.89 & Yes \\
+Nighttime & Proposed-Hyst & BB (full-cap) & Analytical & $0.00\times$ & $0.00\times$ & 4.44 / 4.43 & 4.00 / 3.22 & Yes \\
+Nighttime & Proposed-Hyst & Greedy-EE & Empirical & $1.00\times$ & $0.00\times$ & 4.44 / 4.27 & 4.00 / 2.55 & Yes \\
+Nighttime & Proposed-Hyst & Proposed-QL (No Guard) & Analytical & $65.39\times$ & $65.39\times$ & 4.44 / 4.71 & 4.00 / 3.90 & Yes \\
+Nighttime & Proposed-QL (Guard) & BB (full-cap, +PA) & Analytical & $81.52\times$ & $81.52\times$ & 4.38 / 4.87 & 3.97 / 3.89 & Yes \\
+Nighttime & Proposed-QL (Guard) & BB (full-cap) & Analytical & $5.02\times$ & $5.02\times$ & 4.38 / 4.43 & 3.97 / 3.22 & Yes \\
+Nighttime & Proposed-QL (Guard) & Proposed-QL (No Guard) & Analytical & $77.39\times$ & $77.39\times$ & 4.38 / 4.71 & 3.97 / 3.90 & Yes \\
+\bottomrule
+\end{tabular}
+\end{table*}
